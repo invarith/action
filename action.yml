@@ -12,7 +12,7 @@ inputs:
     default: https://api-vrykmtpcja-uc.a.run.app
   minutes:
     description: >-
-      The check's time, in minutes, which also limits a Java project's in-place
+      The check's time, in minutes, which also limits a Java or C# project's in-place
       build, before the check.
     required: false
     default: "15"
@@ -41,11 +41,20 @@ inputs:
       even to java, it must be a JDK's.
     required: false
     default: ""
+  dotnet:
+    description: >-
+      The project's dotnet, whose SDK compiles the harnesses of a C# project, one with
+      a project file, a solution or a global.json, and which runs them: a name on the
+      PATH, or a path. Left empty, the default, it's the dotnet on the PATH, and a
+      project with none is checked without its C# tools, with a warning; set, even to
+      dotnet, it must be found.
+    required: false
+    default: ""
   skip-languages:
     description: >-
       The languages whose runtimes the action leaves out, though the project has
       their files, such as a Gradle build for another part of the repository: java,
-      typescript, or both, separated by spaces or commas. A claim bound in a language
+      typescript or csharp, separated by spaces or commas. A claim bound in a language
       left out isn't checked.
     required: false
     default: ""
@@ -64,5 +73,6 @@ runs:
         INVARITH_PYTHON: ${{ inputs.python }}
         INVARITH_NODE: ${{ inputs.node }}
         INVARITH_JAVA: ${{ inputs.java }}
+        INVARITH_DOTNET: ${{ inputs.dotnet }}
         INVARITH_SKIP_LANGUAGES: ${{ inputs.skip-languages }}
       run: '"$GITHUB_ACTION_PATH/bootstrap.sh"'

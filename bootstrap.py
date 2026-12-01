@@ -16,21 +16,24 @@ uv runs it on a Python it provides, with Python's standard library only. In orde
    A release that holds the TypeScript runtime also lists its npm package in
    `invarith.json`, under `typescript_runtime`, and pins its third-party packages in
    `typescript-runtime-lock.json`, an npm lockfile (invarith's decision D82). One
-   that holds the Java tools lists their jars under `java_runtime` (D86). Under
-   `markers`, it lists the files that make a project need each of those runtimes
-   (D87); a release from before markers makes a TypeScript project one with a
-   `package.json` (D84).
+   that holds the Java tools lists their jars under `java_runtime` (D86), and one
+   that holds the C# tools lists their archive under `csharp_tools` (D121, D122).
+   Under `markers`, it lists the files that make a project need each of those
+   runtimes, each a file's name or a pattern of one (D87); a release from before
+   markers makes a TypeScript project one with a `package.json` (D84).
 3. **The inputs:** the server, the run's time, the project, and its interpreter,
-   Node.js and JDK. The project needs each runtime the release holds one of whose
-   markers is in the project's directory: TypeScript's for a `package.json`, and the
-   Java tools for a Gradle or Maven build file, unless the `skip-languages` input
-   leaves the language out, with a notice. A TypeScript project needs its
+   Node.js, JDK and `dotnet`. The project needs each runtime the release holds one
+   of whose markers is in the project's directory: TypeScript's for a
+   `package.json`, the Java tools for a Gradle or Maven build file, and the C# tools
+   for a project file, a solution or a `global.json`, unless the `skip-languages`
+   input leaves the language out, with a notice. A TypeScript project needs its
    Node.js. A Java project needs its JDK's `java`, with a `javac` beside the one any
-   links lead to, if the workflow sets the `java` input; left at its default, with
-   none found, the Java tools aren't installed, with a warning, since the project's
-   build files needn't mean its claims are bound in Java, and the project needs an
-   interpreter as a Python project does. Either needs no interpreter if the
-   `python` input is its default and isn't found.
+   links lead to, and a C# project its `dotnet`, if the workflow sets the `java` or
+   `dotnet` input; left at its default, with none found, the language's tools
+   aren't installed, with a warning, since the project's build files needn't mean
+   its claims are bound in that language, and the project needs an interpreter as
+   a Python project does. Each needs no interpreter if the `python` input is its
+   default and isn't found.
 4. **The job's OIDC token,** for invarith's audience, and with it, the Run API's
    short-lived links to the release's packages (`GET /v1/releases/{version}`).
 5. **The packages,** each downloaded and checked against the SHA-256 the release
@@ -54,14 +57,22 @@ uv runs it on a Python it provides, with Python's standard library only. In orde
      project's build scripts, and for at most the `minutes` input's time. A build
      that can't give it, in that time, leaves each claim bound in Java unknown, with
      a warning, since the project's build files needn't mean its claims are bound in
-     Java.
+     Java;
+   - for a C# project, the C# tools' archive unpacked in a directory of its own,
+     which `invarith check --csharp-tools` names. Then `invarith setup --language
+     csharp --in-place` builds the project where the workflow restored and built it,
+     without restoring, and records what it built, on the job's PATH with the
+     project's `dotnet`'s directory first, as Java's build runs, and for at most the
+     `minutes` input's time; one that fails, or runs past it, leaves each claim
+     bound in C# unknown, with a warning.
 
    The third-party packages are installed from the release's lists with
    `--require-hashes`, or from its lockfile, which pins each npm package with its
    integrity, and invarith's wheels with `--no-deps`, so nothing is resolved from a
    package index.
-7. **`invarith check`,** with the project, its interpreter, Node.js and JDK, the
-   runtimes' directories, the Java classpath and the run's time, on the job's own
+7. **`invarith check`,** with the project, its interpreter, Node.js, JDK and
+   `dotnet`, the runtimes' directories, the Java classpath, the C# build's record
+   and the run's time, on the job's own
    PATH, which bootstrap.sh keeps, since uv puts its own Python first on the PATH of
    what it runs. Its exit code is the step's.
 
@@ -84,7 +95,7 @@ import tarfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn, Protocol, TextIO, cast
@@ -113,11 +124,17 @@ JAVA_JARS = {
     "invarith-runtime-": "runtime.jar",
     "invarith-maven-extension-": "maven-extension.jar",
 }
+# The C# tools' archive, by the start of its name: a gzipped tar of the directory
+# the C# adapter is given, the runtime's assembly and the tools' program (invarith's
+# D121).
+CSHARP_TOOLS = "invarith-csharp-tools-"
 
-# The `python`, `node` and `java` inputs' defaults, as action.yml gives them.
+# The `python`, `node`, `java` and `dotnet` inputs' defaults, as action.yml gives
+# them, or as an input left empty means.
 DEFAULT_PYTHON = "python"
 DEFAULT_NODE = "node"
 DEFAULT_JAVA = "java"
+DEFAULT_DOTNET = "dotnet"
 
 # The npm package the TypeScript runtime's install writes, and what makes a project a
 # TypeScript project, in its directory, for a release whose invarith.json names no
@@ -126,7 +143,37 @@ PACKAGE_JSON = "package.json"
 
 # The languages, besides Python, whose runtimes a release may hold, in the order
 # they're installed, each with its name for people.
-LANGUAGES = {"typescript": "TypeScript", "java": "Java"}
+LANGUAGES = {"typescript": "TypeScript", "java": "Java", "csharp": "C#"}
+
+
+@dataclass(frozen=True)
+class Toolchain:
+    """What a language whose runtime the step installs for a project's build files
+    needs on the runner, for people: what the project has, the toolchain that builds
+    and runs it, the action that sets it up, and the input that names it."""
+
+    build: str
+    toolchain: str
+    setup: str
+    named: str
+
+
+# The languages whose harnesses run on a toolchain the workflow sets up, which the
+# step does without, with a warning, when it's left at its default and isn't found.
+TOOLCHAINS = {
+    "java": Toolchain(
+        "a Java build",
+        "a JDK",
+        "actions/setup-java",
+        "the java input to the project's JDK's java",
+    ),
+    "csharp": Toolchain(
+        "a C# project",
+        ".NET",
+        "actions/setup-dotnet",
+        "the dotnet input to the project's dotnet",
+    ),
+}
 
 # The registry the TypeScript runtime's lockfile pins its packages from.
 NPM_REGISTRY = "https://registry.npmjs.org/"
@@ -178,7 +225,8 @@ class Release:
     package's name and SHA-256, and the pinned third-party packages' lists; if it
     holds the TypeScript runtime, its npm package, with its SHA-256, and the lockfile
     that pins its third-party packages; if it holds the Java tools, their jars, with
-    their SHA-256s; and the files that make a project need each runtime."""
+    their SHA-256s; if it holds the C# tools, their archive, with its SHA-256; and the
+    files that make a project need each runtime."""
 
     version: str
     packages: dict[str, str]
@@ -188,6 +236,8 @@ class Release:
     typescript_lock: Path | None = None
     # The Java tools' jars, each with its SHA-256, if the release holds them.
     java: dict[str, str] | None = None
+    # The C# tools' archive, with its SHA-256, if the release holds it.
+    csharp: tuple[str, str] | None = None
     # By language, the files whose presence in a project's directory makes the
     # bootstrapper install that language's runtime for it (invarith's D87).
     markers: dict[str, tuple[str, ...]] = field(default_factory=dict[str, Any])
@@ -196,11 +246,11 @@ class Release:
 @dataclass(frozen=True)
 class Inputs:
     """The action's inputs. `python` is the project's interpreter, or None if it
-    wasn't found; `python_given`, `node` and `java` are the inputs as given, or their
-    defaults; `java_set` is whether the workflow set the java input, which
-    action.yml gives as empty if it didn't; and `skipped` are the languages the
-    skip-languages input leaves out, named in lower case, in whatever case it gives
-    them."""
+    wasn't found; `python_given`, `node`, `java` and `dotnet` are the inputs as given,
+    or their defaults; `java_set` and `dotnet_set` are whether the workflow set the
+    java and dotnet inputs, which action.yml gives as empty if it didn't; and
+    `skipped` are the languages the skip-languages input leaves out, named in lower
+    case, in whatever case it gives them."""
 
     server: str
     minutes: str
@@ -210,6 +260,8 @@ class Inputs:
     node: str
     java: str
     java_set: bool = False
+    dotnet: str = DEFAULT_DOTNET
+    dotnet_set: bool = False
     skipped: frozenset[str] = frozenset()
 
 
@@ -271,12 +323,18 @@ def bootstrap(
     skipped = [language for language in found if language in inputs.skipped]
     languages = tuple(language for language in found if language not in skipped)
     node = project_node(inputs.node, environment) if "typescript" in languages else None
-    java, without_jdk = (
+    # By language, why its toolchain, left at its default, wasn't found, so the
+    # project is checked without its runtime.
+    missing: dict[str, str | None] = {}
+    java, missing["java"] = (
         project_java(inputs, environment) if "java" in languages else (None, None)
     )
-    if java is None:
-        languages = tuple(language for language in languages if language != "java")
-    python = project_python(inputs, languages, out, without_jdk=without_jdk)
+    dotnet, missing["csharp"] = (
+        project_dotnet(inputs, environment) if "csharp" in languages else (None, None)
+    )
+    without = {language: why for language, why in missing.items() if why is not None}
+    languages = tuple(language for language in languages if language not in without)
+    python = project_python(inputs, languages, out, without=without)
     home = Path(_required(environment, "RUNNER_TEMP")) / "invarith"
     home.mkdir(parents=True, exist_ok=True)
     token = job_token(environment, send)
@@ -287,17 +345,18 @@ def bootstrap(
     install(uv, release, downloaded, home, execute)
     tools = None
     if python is not None:
-        # A TypeScript or Java project needs no Python, so an interpreter left at the
-        # default that can't take the runtime, such as one too old, isn't fatal.
+        # A project that needs another language's runtime needs no Python, so an
+        # interpreter left at the default that can't take the runtime, such as one
+        # too old, isn't fatal.
         optional = bool(languages) and inputs.python_given == DEFAULT_PYTHON
         tools = install_python(uv, release, downloaded, home, python, execute)
-        if tools is None and without_jdk is not None and not optional:
+        if tools is None and without and not optional:
             raise Stop(
-                f"The project has a Java build, but {without_jdk}, and invarith's "
-                f"Python runtime couldn't be installed for {python} either, its "
-                "message above, so invarith has nothing to check it on. Set up a JDK "
-                "before the invarith step, such as with actions/setup-java, or set "
-                "the java input to the project's JDK's java."
+                _nothing_to_check(
+                    without,
+                    f"invarith's Python runtime couldn't be installed for {python} "
+                    "either, its message above",
+                )
             )
         if tools is None and not optional:
             raise Stop("uv couldn't install the Python runtime; its message is above.")
@@ -309,7 +368,7 @@ def bootstrap(
                 "check one, set the python input to the project's interpreter.",
                 file=out,
             )
-    # Only once the step is known to go on: neither a JDK nor Python stops it.
+    # Only once the step is known to go on: neither a toolchain nor Python stops it.
     for language in skipped:
         name = LANGUAGES[language]
         print(
@@ -318,8 +377,8 @@ def bootstrap(
             f"its {name} runtime, and can't check a claim bound in {name}.",
             file=out,
         )
-    if without_jdk is not None:
-        print(java_warning(without_jdk), file=out)
+    for language, why in without.items():
+        print(toolchain_warning(language, why), file=out)
     cli = str(home / "cli" / "bin" / "invarith")
     command = [
         cli,
@@ -352,6 +411,14 @@ def bootstrap(
         )
         if classpath is not None:
             command += ["--java-classpath", str(classpath)]
+    if dotnet is not None:
+        csharp_tools = install_csharp(release, downloaded, home)
+        command += ["--dotnet", dotnet, "--csharp-tools", str(csharp_tools)]
+        built = csharp_build(
+            cli, inputs.project, home, dotnet, inputs.minutes, environment, execute, out
+        )
+        if built is not None:
+            command += ["--csharp-build", str(built)]
     command += ["--minutes", inputs.minutes]
     print(f"invarith {release.version} is installed; checking.", file=out)
     job = dict(environment)
@@ -424,7 +491,16 @@ def read_release(directory: Path) -> Release:
             raise Stop(f"release/{TYPESCRIPT_LOCK} is missing.")
         _package_json(lock.read_text())
     java = _java_jars(found["java_runtime"]) if "java_runtime" in found else None
-    held = {"typescript": typescript is not None, "java": java is not None}
+    csharp = (
+        _tools_archive(found["csharp_tools"], CSHARP_TOOLS, "C#", "csharp_tools")
+        if "csharp_tools" in found
+        else None
+    )
+    held = {
+        "typescript": typescript is not None,
+        "java": java is not None,
+        "csharp": csharp is not None,
+    }
     return Release(
         version=version,
         packages=packages,
@@ -433,6 +509,7 @@ def read_release(directory: Path) -> Release:
         typescript=typescript,
         typescript_lock=lock,
         java=java,
+        csharp=csharp,
         markers=_markers(found, held),
     )
 
@@ -476,14 +553,30 @@ def _java_jars(listed: object) -> dict[str, str]:
     return {name: cast(str, jars[name]) for (name,) in named}
 
 
+def _tools_archive(listed: object, prefix: str, name: str, key: str) -> tuple[str, str]:
+    """A language's tools' archive, and its SHA-256, as `invarith.json` lists it under
+    `key`: one gzipped tar, whose name starts with `prefix`."""
+    entries = list(_fields(listed).items())
+    if len(entries) == 1:
+        archive, sha = entries[0]
+        named = archive.startswith(prefix) and archive.endswith(".tar.gz")
+        if named and "/" not in archive and isinstance(sha, str) and len(sha) == 64:
+            return archive, sha
+    raise Stop(
+        f"release/{RELEASE} needs the {name} tools' archive, and its SHA-256, under "
+        f"{key}."
+    )
+
+
 def _markers(
     found: dict[str, Any], held: Mapping[str, bool]
 ) -> dict[str, tuple[str, ...]]:
     """By language, the files that make a project need its runtime, as `invarith.json`
-    lists them under `markers` (invarith's D87): each a file's name, looked for in the
-    project's directory. A release from before markers, such as v0.8.0's, makes a
-    TypeScript project one with a package.json (D84). Each runtime the release holds
-    needs its markers, and each language with markers needs its runtime."""
+    lists them under `markers` (invarith's D87): each a file's name, or a pattern of
+    one with `*`, `?` or `[`, as C#'s `*.csproj` is, looked for in the project's
+    directory. A release from before markers, such as v0.8.0's, makes a TypeScript
+    project one with a package.json (D84). Each runtime the release holds needs its
+    markers, and each language with markers needs its runtime."""
     if "markers" in found:
         listed = _fields(found["markers"])
         markers = {
@@ -551,10 +644,11 @@ def read_inputs(environment: Mapping[str, str]) -> Inputs:
     )
     unknown = sorted(skipped - set(LANGUAGES))
     if unknown:
+        *others, last = LANGUAGES
         raise Stop(
             f"The skip-languages input names {', '.join(unknown)}, but it can leave "
-            f"out only {' and '.join(LANGUAGES)}, the languages whose runtimes the "
-            "action installs for a project's build files."
+            f"out only {', '.join(others)} and {last}, the languages whose runtimes "
+            "the action installs for a project's build files."
         )
     return Inputs(
         server=server,
@@ -565,6 +659,8 @@ def read_inputs(environment: Mapping[str, str]) -> Inputs:
         node=environment.get("INVARITH_NODE") or DEFAULT_NODE,
         java=environment.get("INVARITH_JAVA") or DEFAULT_JAVA,
         java_set=bool(environment.get("INVARITH_JAVA")),
+        dotnet=environment.get("INVARITH_DOTNET") or DEFAULT_DOTNET,
+        dotnet_set=bool(environment.get("INVARITH_DOTNET")),
         skipped=skipped,
     )
 
@@ -576,13 +672,22 @@ def project_languages(release: Release, project: Path) -> tuple[str, ...]:
     held = {
         "typescript": release.typescript is not None,
         "java": release.java is not None,
+        "csharp": release.csharp is not None,
     }
     return tuple(
         language
         for language in LANGUAGES
         if held[language]
-        and any((project / marker).is_file() for marker in release.markers[language])
+        and any(_marked(project, marker) for marker in release.markers[language])
     )
+
+
+def _marked(project: Path, marker: str) -> bool:
+    """Whether the project's directory itself holds a file the marker names: a
+    file's name, or, with `*`, `?` or `[`, a pattern of one, such as `*.csproj`."""
+    if any(character in marker for character in "*?["):
+        return any(path.is_file() for path in project.glob(marker))
+    return (project / marker).is_file()
 
 
 def _kind(languages: Sequence[str]) -> str:
@@ -595,14 +700,15 @@ def project_python(
     languages: Sequence[str],
     out: TextIO,
     *,
-    without_jdk: str | None = None,
+    without: Mapping[str, str] | None = None,
 ) -> str | None:
     """The project's interpreter. A project that needs another language's runtime
     needs none if the python input is its default and isn't found: Python's runtime
-    isn't installed, and a notice says so (invarith's D84 and D86). A Java project
-    whose JDK wasn't found, `without_jdk` saying why, is checked as one without a
-    Java build, so it needs an interpreter: with none, the step stops, saying that
-    neither a JDK nor an interpreter was found, since either would do."""
+    isn't installed, and a notice says so (invarith's D84 and D86). A Java or C#
+    project whose toolchain wasn't found, `without` saying why, by language, is
+    checked as one without that language's build, so it needs an interpreter: with
+    none, the step stops, saying that neither the toolchain nor an interpreter was
+    found, since either would do."""
     if inputs.python is not None:
         return inputs.python
     if languages and inputs.python_given == DEFAULT_PYTHON:
@@ -614,13 +720,8 @@ def project_python(
             file=out,
         )
         return None
-    if without_jdk is not None and inputs.python_given == DEFAULT_PYTHON:
-        raise Stop(
-            f"The project has a Java build, but {without_jdk}, and no python was "
-            "found either, so invarith has nothing to check it on. Set up a JDK "
-            "before the invarith step, such as with actions/setup-java, or set the "
-            "java input to the project's JDK's java."
-        )
+    if without and inputs.python_given == DEFAULT_PYTHON:
+        raise Stop(_nothing_to_check(without, "no python was found either"))
     raise Stop(
         f"The project's interpreter, {inputs.python_given}, wasn't found. Set the "
         "python input to the interpreter the project's dependencies are installed "
@@ -673,8 +774,9 @@ def project_java(
 
     With the java input left at its default, a project needs no JDK: its build files
     needn't mean its claims are bound in Java, so with none found, the Java tools
-    aren't installed, and each claim bound in Java is unknown, which `java_warning`
-    says. A java input the workflow sets, even to `java`, must be a JDK's."""
+    aren't installed, and each claim bound in Java is unknown, which
+    `toolchain_warning` says. A java input the workflow sets, even to `java`, must
+    be a JDK's."""
     found = _executable(inputs.java, _job_path(environment))
     java = None if found is None else os.path.realpath(found)
     javac = None if java is None else Path(java).with_name("javac")
@@ -692,15 +794,59 @@ def project_java(
     )
 
 
-def java_warning(problem: str) -> str:
-    """The warning for a Java project checked without its Java tools, for want of a
-    JDK, and why."""
-    return (
-        f"::warning title=invarith::The project has a Java build, but {problem}, so "
-        "invarith checks it without its Java tools, and each claim bound in Java is "
-        "unknown. To check one, set up a JDK before the invarith step, such as with "
-        "actions/setup-java, or set the java input to the project's JDK's java."
+def project_dotnet(
+    inputs: Inputs, environment: Mapping[str, str]
+) -> tuple[str | None, str | None]:
+    """The project's `dotnet`, for a C# project, or None and why there's none: the
+    dotnet input, found on the job's PATH if it's a name, and made absolute if it's a
+    path (invarith's D122). Its SDK compiles the harnesses, and it runs them.
+
+    With the dotnet input left at its default, a project needs no `dotnet`, as one
+    with Java's build files needs no JDK: its project files needn't mean its claims
+    are bound in C#, so with none found, the C# tools aren't installed, and each
+    claim bound in C# is unknown, which `toolchain_warning` says. A dotnet input the
+    workflow sets, even to `dotnet`, must be found."""
+    dotnet = _executable(inputs.dotnet, _job_path(environment))
+    if dotnet is not None:
+        return dotnet, None
+    problem = f"{inputs.dotnet} wasn't found"
+    if not inputs.dotnet_set:
+        return None, problem
+    raise Stop(
+        f"The project's dotnet, the dotnet input, is {inputs.dotnet}, but {problem}. "
+        "Set the dotnet input to the dotnet the project builds with."
     )
+
+
+def toolchain_warning(language: str, problem: str) -> str:
+    """The warning for a project checked without a language's tools, for want of its
+    toolchain, and why."""
+    needed, name = TOOLCHAINS[language], LANGUAGES[language]
+    return (
+        f"::warning title=invarith::The project has {needed.build}, but {problem}, "
+        f"so invarith checks it without its {name} tools, and each claim bound in "
+        f"{name} is unknown. To check one, set up {needed.toolchain} before the "
+        f"invarith step, such as with {needed.setup}, or set {needed.named}."
+    )
+
+
+def _nothing_to_check(without: Mapping[str, str], nor: str) -> str:
+    """Why the step stops for a project none of whose languages' toolchains were
+    found, `without` saying why for each, with no Python runtime either, `nor`
+    saying why. It names each, so one run says all the project lacks."""
+    needed = [TOOLCHAINS[language] for language in without]
+    return (
+        f"The project has {_both(n.build for n in needed)}, but "
+        f"{_both(without.values())}, and {nor}, so invarith has nothing to check it "
+        f"on. Set up {_both(n.toolchain for n in needed)} before the invarith step, "
+        f"such as with {_both(n.setup for n in needed)}, or set "
+        f"{_both(n.named for n in needed)}."
+    )
+
+
+def _both(parts: Iterable[str]) -> str:
+    """Each of `parts`, joined with "and"."""
+    return " and ".join(parts)
 
 
 def _runs(path: Path) -> bool:
@@ -730,14 +876,17 @@ def job_token(environment: Mapping[str, str], send: Fetch) -> str:
 
 def files(release: Release, languages: Sequence[str]) -> dict[str, str]:
     """The release's files to download, each with its SHA-256: its wheels; for a
-    TypeScript project, the TypeScript runtime's npm package; and for a Java project,
-    the Java tools' jars."""
+    TypeScript project, the TypeScript runtime's npm package; for a Java project, the
+    Java tools' jars; and for a C# project, the C# tools' archive."""
     wanted = dict(release.packages)
     if "typescript" in languages and release.typescript is not None:
         name, sha = release.typescript
         wanted[name] = sha
     if "java" in languages and release.java is not None:
         wanted |= release.java
+    if "csharp" in languages and release.csharp is not None:
+        name, sha = release.csharp
+        wanted[name] = sha
     return wanted
 
 
@@ -1028,9 +1177,9 @@ def java_classpath(
         "--java-tools",
         str(tools),
     ]
-    build = {k: v for k, v in environment.items() if k not in TOKEN_VARIABLES}
-    build["PATH"] = _job_path(environment)
-    code = execute(command, build, timeout=float(minutes) * 60)
+    code = _set_up_in_place(
+        command, _job_path(environment), minutes, environment, execute
+    )
     if code == TIMED_OUT:
         print(
             "::warning title=invarith::The project's Java build didn't give its "
@@ -1051,6 +1200,111 @@ def java_classpath(
         )
         return None
     return into / "java" / "classpath.json"
+
+
+def install_csharp(
+    release: Release, downloaded: Mapping[str, Path], home: Path
+) -> Path:
+    """The C# tools, in a directory of their own, never in the project's build: their
+    archive, checked once downloaded, unpacked as the directory the C# adapter is
+    given, the runtime's assembly with Lib.Harmony's beside it, and the tools'
+    program (invarith's D121)."""
+    assert release.csharp is not None
+    tools = home / "csharp-tools"
+    unpack_tools(downloaded[release.csharp[0]], tools)
+    return tools
+
+
+def csharp_build(
+    cli: str,
+    project: Path,
+    home: Path,
+    dotnet: str,
+    minutes: str,
+    environment: Mapping[str, str],
+    execute: Run,
+    out: TextIO,
+) -> Path | None:
+    """What the project's own build builds, where it is, once the workflow has
+    restored and built it: `invarith setup --language csharp --in-place` builds it
+    again, without restoring, and records what it built, and this gives where, or
+    None if the build failed (invarith's D122). The build runs the project's MSBuild
+    files, so it runs as Java's does, on the job's PATH, with the project's `dotnet`'s
+    directory first, and without the job's means of asking for OIDC tokens. A build
+    that fails, or is still running after `minutes`, doesn't stop the step, since a
+    project's files needn't mean its claims are bound in C#: the check goes on without
+    it, each claim bound in C# unknown, and a warning says why."""
+    into = home / "csharp-setup"
+    command = [
+        cli,
+        "setup",
+        "--language",
+        "csharp",
+        "--in-place",
+        "--project",
+        str(project),
+        "--into",
+        str(into),
+    ]
+    path = os.pathsep.join([os.path.dirname(dotnet), _job_path(environment)])
+    code = _set_up_in_place(command, path, minutes, environment, execute)
+    if code == TIMED_OUT:
+        print(
+            "::warning title=invarith::The project's C# build didn't finish within "
+            f"{minutes} minutes, the minutes input, so it was stopped. invarith "
+            "checks the project without it, so each claim bound in C# is unknown. "
+            "Restore and build the project before the invarith step, as its CI does, "
+            "so the build is up to date.",
+            file=out,
+        )
+        return None
+    if code != 0:
+        print(
+            "::warning title=invarith::The project's C# build failed; its message is "
+            "above. invarith checks the project without it, so each claim bound in "
+            "C# is unknown. Restore and build the project before the invarith step, "
+            "as its CI does.",
+            file=out,
+        )
+        return None
+    return into / "csharp" / "build.json"
+
+
+def _set_up_in_place(
+    command: Sequence[str],
+    path: str,
+    minutes: str,
+    environment: Mapping[str, str],
+    execute: Run,
+) -> int:
+    """Run an in-place setup, which runs the project's build, on `path`, without the
+    job's means of asking for OIDC tokens, for at most `minutes`, and give its exit
+    code, or TIMED_OUT."""
+    build = {k: v for k, v in environment.items() if k not in TOKEN_VARIABLES}
+    build["PATH"] = path
+    return execute(command, build, timeout=float(minutes) * 60)
+
+
+def unpack_tools(archive: Path, into: Path) -> None:
+    """A tools' archive's files and directories, extracted into `into`, by their paths
+    in it. Anything else in it, such as a link, or a path outside `into`, stops
+    here."""
+    into.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            members = tar.getmembers()
+            for member in members:
+                if not (member.isfile() or member.isdir()):
+                    raise Stop(
+                        f"{archive.name} holds {member.name}, which isn't a file or "
+                        "a directory."
+                    )
+                parts = Path(member.name).parts
+                if Path(member.name).is_absolute() or ".." in parts:
+                    raise Stop(f"{archive.name} holds {member.name}, outside it.")
+            tar.extractall(into, members=members, filter="data")
+    except (tarfile.TarError, OSError) as error:
+        raise Stop(f"{archive.name} couldn't be unpacked: {error}") from None
 
 
 def unpack(package: Path, into: Path) -> None:
