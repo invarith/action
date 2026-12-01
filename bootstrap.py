@@ -397,10 +397,14 @@ def bootstrap(
                 file=out,
             )
     # Only once the step is known to go on: neither a toolchain nor Python stops it.
+    # What the project has is the toolchain's build, such as a Java build, which a
+    # Kotlin project's Gradle or Maven build file is too, or else the language's files.
     for language in skipped:
         name = LANGUAGES[language]
+        toolchain = TOOLCHAINS.get(language)
+        has = toolchain.build if toolchain is not None else f"{name} files"
         print(
-            f"::notice title=invarith::The project has {name} files, but the "
+            f"::notice title=invarith::The project has {has}, but the "
             f"skip-languages input leaves {name} out, so invarith checks it without "
             f"its {name} runtime, and can't check a claim bound in {name}.",
             file=out,

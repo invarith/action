@@ -324,6 +324,38 @@ def java_project(tmp_path: Path, build: str) -> Path:
     return project
 
 
+# The Kotlin release a Kotlin project's build names, as invarith/backend's Kotlin
+# fixture does. The tests never build one.
+KOTLIN = "2.4.21"
+
+
+def kotlin_project(tmp_path: Path, build: str) -> Path:
+    """A small Kotlin project on the JVM, built with Gradle's Kotlin JVM plugin or
+    Maven's kotlin-maven-plugin: its build files and a class. Its build files are
+    Java's markers, as for any project built with Gradle or Maven, and invarith reads
+    its Kotlin with the Java tools (invarith/backend's decision D106)."""
+    project = tmp_path / "shop"
+    (project / "src" / "main" / "kotlin" / "shop").mkdir(parents=True)
+    (project / "src" / "main" / "kotlin" / "shop" / "Line.kt").write_text(
+        "package shop\n\ndata class Line(val cents: Long)\n"
+    )
+    if build == "gradle":
+        (project / "settings.gradle.kts").write_text('rootProject.name = "shop"\n')
+        (project / "build.gradle.kts").write_text(
+            f'plugins {{ kotlin("jvm") version "{KOTLIN}" }}\n'
+        )
+    else:
+        (project / "pom.xml").write_text(
+            "<project><modelVersion>4.0.0</modelVersion><groupId>shop</groupId>"
+            "<artifactId>shop</artifactId><version>1</version><build>"
+            "<sourceDirectory>src/main/kotlin</sourceDirectory><plugins><plugin>"
+            "<groupId>org.jetbrains.kotlin</groupId>"
+            "<artifactId>kotlin-maven-plugin</artifactId>"
+            f"<version>{KOTLIN}</version></plugin></plugins></build></project>\n"
+        )
+    return project
+
+
 def job_bin(tmp_path: Path, *names: str) -> Path:
     """A directory on the job's PATH, holding executables with these names."""
     directory = tmp_path / "job-bin"
@@ -1188,30 +1220,40 @@ def test_an_npm_package_that_can_t_be_unpacked(
 
 
 def java_job(
-    tmp_path: Path, given: Release, build: str = "gradle", **changes: str
+    tmp_path: Path,
+    given: Release,
+    build: str = "gradle",
+    language: str = "java",
+    **changes: str,
 ) -> dict[str, str]:
-    """A push's job for a Java project, built with Gradle or Maven, with a JDK's java
-    and javac on its PATH."""
+    """A push's job for a Java project, or a Kotlin one, built with Gradle or Maven,
+    with a JDK's java and javac on its PATH."""
+    made = kotlin_project if language == "kotlin" else java_project
     found = environment(
         tmp_path,
         given,
-        INVARITH_PROJECT=str(java_project(tmp_path, build)),
+        INVARITH_PROJECT=str(made(tmp_path, build)),
         INVARITH_JOB_PATH=str(job_bin(tmp_path, "java", "javac")),
     )
     found.update(changes)
     return found
 
 
+@pytest.mark.parametrize("language", ["java", "kotlin"])
 @pytest.mark.parametrize("build", ["gradle", "maven"])
-def test_a_java_project(tmp_path: Path, given: Release, build: str) -> None:
+def test_a_java_project(
+    tmp_path: Path, given: Release, build: str, language: str
+) -> None:
     """For a project with a Gradle or Maven build file, the Java tools' jars are
     downloaded and checked with the wheels, and put in a directory of their own as
     `runtime.jar` and `maven-extension.jar`. Once the runtimes are installed, the
     project's own build gives its classpath where it is, through `invarith setup
     --in-place`, on the job's PATH, without the job's means of asking for OIDC tokens;
-    then the check is given the project's java, the Java tools and the classpath."""
+    then the check is given the project's java, the Java tools and the classpath. A
+    Kotlin project on the JVM, built with Gradle's Kotlin JVM plugin or Maven's
+    kotlin-maven-plugin, is one too: invarith reads its Kotlin with the Java tools."""
     given = with_java(given, tmp_path)
-    variables = java_job(tmp_path, given, build)
+    variables = java_job(tmp_path, given, build, language)
     network, commands = Network(given), Commands()
     code, said = bootstrapped(variables, network, commands)
     assert code == 0, said
@@ -1632,16 +1674,20 @@ def test_a_java_project_without_a_jdk_and_a_python_too_old(
     assert not any("check" in command for command, _ in commands.run)
 
 
-def test_skip_languages_leaves_java_out(tmp_path: Path, given: Release) -> None:
+@pytest.mark.parametrize("language", ["java", "kotlin"])
+def test_skip_languages_leaves_java_out(
+    tmp_path: Path, given: Release, language: str
+) -> None:
     """With `skip-languages: java`, a project with a Java build, such as a Python one
     with a Gradle build for another part of its repository, is checked without the
     Java tools: none are downloaded, its build isn't run, no JDK is needed, and a
-    notice says so."""
+    notice says so. So is a Kotlin project, whose Kotlin the Java tools read."""
     given = with_java(given, tmp_path)
     empty = job_bin(tmp_path / "empty")
     variables = java_job(
         tmp_path,
         given,
+        language=language,
         INVARITH_JOB_PATH=str(empty),
         INVARITH_SKIP_LANGUAGES="java",
     )
@@ -1649,7 +1695,7 @@ def test_skip_languages_leaves_java_out(tmp_path: Path, given: Release) -> None:
     code, said = bootstrapped(variables, network, commands)
     assert code == 0, said
     assert said.startswith(
-        "::notice title=invarith::The project has Java files, but the "
+        "::notice title=invarith::The project has a Java build, but the "
         "skip-languages input leaves Java out, so invarith checks it without its "
         "Java runtime, and can't check a claim bound in Java.\n"
     )
@@ -2135,7 +2181,7 @@ def test_skip_languages_leaves_csharp_out(tmp_path: Path, given: Release) -> Non
     code, said = bootstrapped(variables, network, commands)
     assert code == 0, said
     assert said.startswith(
-        "::notice title=invarith::The project has C# files, but the skip-languages "
+        "::notice title=invarith::The project has a C# project, but the skip-languages "
         "input leaves C# out, so invarith checks it without its C# runtime, and "
         "can't check a claim bound in C#.\n"
     )
@@ -2527,7 +2573,8 @@ def test_skip_languages_leaves_go_out(tmp_path: Path, given: Release) -> None:
     code, said = bootstrapped(variables, network, commands)
     assert code == 0, said
     assert said.startswith(
-        "::notice title=invarith::The project has Go files, but the skip-languages "
+        "::notice title=invarith::The project has a Go module or workspace, but the "
+        "skip-languages "
         "input leaves Go out, so invarith checks it without its Go runtime, and "
         "can't check a claim bound in Go.\n"
     )
@@ -2759,16 +2806,25 @@ def test_a_pinned_npm_package_with_another_integrity_isn_t_installed(
     )
 
 
-def test_the_java_tools_installed_and_checked(tmp_path: Path, given: Release) -> None:
+@pytest.mark.parametrize(
+    ("language", "build"),
+    [("java", "gradle"), ("kotlin", "maven")],
+)
+def test_the_java_tools_installed_and_checked(
+    tmp_path: Path, given: Release, language: str, build: str
+) -> None:
     """For a small Java project, the jars downloaded from the stand-in for the Run API
     and checked, installed beside the project's environment, then the CLI's setup run
     in place, without the job's means of asking for OIDC tokens, and the check run
-    with the classpath it recorded. Which build the project has changes none of it,
-    as test_a_java_project shows."""
+    with the classpath it recorded. So for a small Kotlin project, whose Kotlin the
+    Java tools read, built with Maven where the Java one is built with Gradle. Which
+    language and build the project has changes none of it, as test_a_java_project
+    shows for each."""
     given = with_java(given, tmp_path)
+    made = kotlin_project if language == "kotlin" else java_project
     with served_release(given) as address:
         variables = for_real(tmp_path, given, address)
-        project = java_project(tmp_path, "gradle")
+        project = made(tmp_path, build)
         jdk = job_bin(tmp_path / "jdk", "java", "javac")
         variables["INVARITH_PROJECT"] = str(project)
         variables["INVARITH_JAVA"] = str(jdk / "java")
