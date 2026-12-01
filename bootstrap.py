@@ -16,20 +16,22 @@ uv runs it on a Python it provides, with Python's standard library only. In orde
    A release that holds the TypeScript runtime also lists its npm package in
    `invarith.json`, under `typescript_runtime`, and pins its third-party packages in
    `typescript-runtime-lock.json`, an npm lockfile (invarith's decision D82). One
-   that holds the Java tools lists their jars under `java_runtime` (D86), and one
-   that holds the C# tools lists their archive under `csharp_tools` (D121, D122).
+   that holds the Java tools lists their jars under `java_runtime` (D86). One that
+   holds the C# tools lists their archive under `csharp_tools` (D121, D122), and one
+   that holds the Go tools, theirs under `go_tools` (D132).
    Under `markers`, it lists the files that make a project need each of those
    runtimes, each a file's name or a pattern of one (D87); a release from before
    markers makes a TypeScript project one with a `package.json` (D84).
 3. **The inputs:** the server, the run's time, the project, and its interpreter,
-   Node.js, JDK and `dotnet`. The project needs each runtime the release holds one
-   of whose markers is in the project's directory: TypeScript's for a
-   `package.json`, the Java tools for a Gradle or Maven build file, and the C# tools
-   for a project file, a solution or a `global.json`, unless the `skip-languages`
-   input leaves the language out, with a notice. A TypeScript project needs its
-   Node.js. A Java project needs its JDK's `java`, with a `javac` beside the one any
-   links lead to, and a C# project its `dotnet`, if the workflow sets the `java` or
-   `dotnet` input; left at its default, with none found, the language's tools
+   Node.js, JDK, `dotnet` and `go`. The project needs each runtime the release holds
+   one of whose markers is in the project's directory: TypeScript's for a
+   `package.json`, the Java tools for a Gradle or Maven build file, the C# tools for
+   a project file, a solution or a `global.json`, and the Go tools for a `go.mod` or
+   a `go.work`, unless the `skip-languages` input leaves the language out, with a
+   notice. A TypeScript project needs its Node.js. A Java project needs its JDK's
+   `java`, with a `javac` beside the one any links lead to, a C# project its
+   `dotnet`, and a Go project its `go`, if the workflow sets the `java`, `dotnet` or
+   `go` input; left at its default, with none found, the language's tools
    aren't installed, with a warning, since the project's build files needn't mean
    its claims are bound in that language, and the project needs an interpreter as
    a Python project does. Each needs no interpreter if the `python` input is its
@@ -64,15 +66,23 @@ uv runs it on a Python it provides, with Python's standard library only. In orde
      without restoring, and records what it built, on the job's PATH with the
      project's `dotnet`'s directory first, as Java's build runs, and for at most the
      `minutes` input's time; one that fails, or runs past it, leaves each claim
-     bound in C# unknown, with a warning.
+     bound in C# unknown, with a warning;
+   - for a Go project, the Go tools' archive, the Go runtime's source, unpacked in a
+     directory of its own, which `invarith check --go-tools` names. Then `invarith
+     setup --language go --in-place` downloads and builds the modules that hold the
+     project, with the job's network, and records them, on the job's PATH with the
+     project's `go`'s directory first, as the other builds run, and for at most the
+     `minutes` input's time; one that fails, or runs past it, leaves each claim
+     bound in Go unknown, with a warning.
 
    The third-party packages are installed from the release's lists with
    `--require-hashes`, or from its lockfile, which pins each npm package with its
    integrity, and invarith's wheels with `--no-deps`, so nothing is resolved from a
    package index.
 7. **`invarith check`,** with the project, its interpreter, Node.js, JDK and
-   `dotnet`, the runtimes' directories, the Java classpath, the C# build's record
-   and the run's time, on the job's own
+   `dotnet`, the runtimes' directories, the Java classpath, the C# build's record,
+   the Go modules' record, with the project's `go` first on the PATH, and the run's
+   time, on the job's own
    PATH, which bootstrap.sh keeps, since uv puts its own Python first on the PATH of
    what it runs. Its exit code is the step's.
 
@@ -128,13 +138,17 @@ JAVA_JARS = {
 # the C# adapter is given, the runtime's assembly and the tools' program (invarith's
 # D121).
 CSHARP_TOOLS = "invarith-csharp-tools-"
+# The Go tools' archive, by the start of its name: a gzipped tar of the Go runtime's
+# source, the directory the Go adapter is given (invarith's D132).
+GO_TOOLS = "invarith-go-tools-"
 
-# The `python`, `node`, `java` and `dotnet` inputs' defaults, as action.yml gives
-# them, or as an input left empty means.
+# The `python`, `node`, `java`, `dotnet` and `go` inputs' defaults, as action.yml
+# gives them, or as an input left empty means.
 DEFAULT_PYTHON = "python"
 DEFAULT_NODE = "node"
 DEFAULT_JAVA = "java"
 DEFAULT_DOTNET = "dotnet"
+DEFAULT_GO = "go"
 
 # The npm package the TypeScript runtime's install writes, and what makes a project a
 # TypeScript project, in its directory, for a release whose invarith.json names no
@@ -143,7 +157,7 @@ PACKAGE_JSON = "package.json"
 
 # The languages, besides Python, whose runtimes a release may hold, in the order
 # they're installed, each with its name for people.
-LANGUAGES = {"typescript": "TypeScript", "java": "Java", "csharp": "C#"}
+LANGUAGES = {"typescript": "TypeScript", "java": "Java", "csharp": "C#", "go": "Go"}
 
 
 @dataclass(frozen=True)
@@ -172,6 +186,12 @@ TOOLCHAINS = {
         ".NET",
         "actions/setup-dotnet",
         "the dotnet input to the project's dotnet",
+    ),
+    "go": Toolchain(
+        "a Go module",
+        "Go",
+        "actions/setup-go",
+        "the go input to the project's go",
     ),
 }
 
@@ -225,8 +245,8 @@ class Release:
     package's name and SHA-256, and the pinned third-party packages' lists; if it
     holds the TypeScript runtime, its npm package, with its SHA-256, and the lockfile
     that pins its third-party packages; if it holds the Java tools, their jars, with
-    their SHA-256s; if it holds the C# tools, their archive, with its SHA-256; and the
-    files that make a project need each runtime."""
+    their SHA-256s; if it holds the C# or the Go tools, each one's archive, with its
+    SHA-256; and the files that make a project need each runtime."""
 
     version: str
     packages: dict[str, str]
@@ -238,6 +258,8 @@ class Release:
     java: dict[str, str] | None = None
     # The C# tools' archive, with its SHA-256, if the release holds it.
     csharp: tuple[str, str] | None = None
+    # The Go tools' archive, with its SHA-256, if the release holds it.
+    go: tuple[str, str] | None = None
     # By language, the files whose presence in a project's directory makes the
     # bootstrapper install that language's runtime for it (invarith's D87).
     markers: dict[str, tuple[str, ...]] = field(default_factory=dict[str, Any])
@@ -246,11 +268,11 @@ class Release:
 @dataclass(frozen=True)
 class Inputs:
     """The action's inputs. `python` is the project's interpreter, or None if it
-    wasn't found; `python_given`, `node`, `java` and `dotnet` are the inputs as given,
-    or their defaults; `java_set` and `dotnet_set` are whether the workflow set the
-    java and dotnet inputs, which action.yml gives as empty if it didn't; and
-    `skipped` are the languages the skip-languages input leaves out, named in lower
-    case, in whatever case it gives them."""
+    wasn't found; `python_given`, `node`, `java`, `dotnet` and `go` are the inputs as
+    given, or their defaults; `java_set`, `dotnet_set` and `go_set` are whether the
+    workflow set the java, dotnet and go inputs, which action.yml gives as empty if
+    it didn't; and `skipped` are the languages the skip-languages input leaves out,
+    named in lower case, in whatever case it gives them."""
 
     server: str
     minutes: str
@@ -262,6 +284,8 @@ class Inputs:
     java_set: bool = False
     dotnet: str = DEFAULT_DOTNET
     dotnet_set: bool = False
+    go: str = DEFAULT_GO
+    go_set: bool = False
     skipped: frozenset[str] = frozenset()
 
 
@@ -331,6 +355,9 @@ def bootstrap(
     )
     dotnet, missing["csharp"] = (
         project_dotnet(inputs, environment) if "csharp" in languages else (None, None)
+    )
+    go, missing["go"] = (
+        project_go(inputs, environment) if "go" in languages else (None, None)
     )
     without = {language: why for language, why in missing.items() if why is not None}
     languages = tuple(language for language in languages if language not in without)
@@ -419,10 +446,30 @@ def bootstrap(
         )
         if built is not None:
             command += ["--csharp-build", str(built)]
+    if go is not None:
+        go_tools = install_go(release, downloaded, home)
+        modules = go_modules(
+            cli,
+            inputs.project,
+            home,
+            go,
+            go_tools,
+            inputs.minutes,
+            environment,
+            execute,
+            out,
+        )
+        command += ["--go-tools", str(go_tools)]
+        if modules is not None:
+            command += ["--go-modules", str(modules)]
     command += ["--minutes", inputs.minutes]
     print(f"invarith {release.version} is installed; checking.", file=out)
     job = dict(environment)
     job["PATH"] = _job_path(environment)
+    if go is not None:
+        # A Go harness is built with the `go` first on the PATH, which must be the one
+        # the setup built the project, and the standard library's overlays, with.
+        job["PATH"] = os.pathsep.join([os.path.dirname(go), job["PATH"]])
     return execute(command, job)
 
 
@@ -496,10 +543,16 @@ def read_release(directory: Path) -> Release:
         if "csharp_tools" in found
         else None
     )
+    go = (
+        _tools_archive(found["go_tools"], GO_TOOLS, "Go", "go_tools")
+        if "go_tools" in found
+        else None
+    )
     held = {
         "typescript": typescript is not None,
         "java": java is not None,
         "csharp": csharp is not None,
+        "go": go is not None,
     }
     return Release(
         version=version,
@@ -510,6 +563,7 @@ def read_release(directory: Path) -> Release:
         typescript_lock=lock,
         java=java,
         csharp=csharp,
+        go=go,
         markers=_markers(found, held),
     )
 
@@ -661,6 +715,8 @@ def read_inputs(environment: Mapping[str, str]) -> Inputs:
         java_set=bool(environment.get("INVARITH_JAVA")),
         dotnet=environment.get("INVARITH_DOTNET") or DEFAULT_DOTNET,
         dotnet_set=bool(environment.get("INVARITH_DOTNET")),
+        go=environment.get("INVARITH_GO") or DEFAULT_GO,
+        go_set=bool(environment.get("INVARITH_GO")),
         skipped=skipped,
     )
 
@@ -673,6 +729,7 @@ def project_languages(release: Release, project: Path) -> tuple[str, ...]:
         "typescript": release.typescript is not None,
         "java": release.java is not None,
         "csharp": release.csharp is not None,
+        "go": release.go is not None,
     }
     return tuple(
         language
@@ -818,6 +875,33 @@ def project_dotnet(
     )
 
 
+def project_go(
+    inputs: Inputs, environment: Mapping[str, str]
+) -> tuple[str | None, str | None]:
+    """The project's `go`, for a Go project, or None and why there's none: the go
+    input, found on the job's PATH if it's a name, and made absolute if it's a path.
+    The setup builds the project, and the standard library's overlays, with it, and
+    the check its harnesses, with `GOTOOLCHAIN=local`, so it's never another
+    toolchain the project's `go` or `toolchain` line names (invarith's D107). The
+    setup refuses one older than Go 1.26, or than the project's `go` line, or one
+    under a module cache, saying why.
+
+    With the go input left at its default, a project needs no `go`, as one with
+    Java's build files needs no JDK: with none found, the Go tools aren't installed,
+    and each claim bound in Go is unknown, which `toolchain_warning` says. A go input
+    the workflow sets, even to `go`, must be found."""
+    go = _executable(inputs.go, _job_path(environment))
+    if go is not None:
+        return go, None
+    problem = f"{inputs.go} wasn't found"
+    if not inputs.go_set:
+        return None, problem
+    raise Stop(
+        f"The project's go, the go input, is {inputs.go}, but {problem}. Set the go "
+        "input to the go the project builds with."
+    )
+
+
 def toolchain_warning(language: str, problem: str) -> str:
     """The warning for a project checked without a language's tools, for want of its
     toolchain, and why."""
@@ -877,7 +961,7 @@ def job_token(environment: Mapping[str, str], send: Fetch) -> str:
 def files(release: Release, languages: Sequence[str]) -> dict[str, str]:
     """The release's files to download, each with its SHA-256: its wheels; for a
     TypeScript project, the TypeScript runtime's npm package; for a Java project, the
-    Java tools' jars; and for a C# project, the C# tools' archive."""
+    Java tools' jars; and for a C# or a Go project, the C# or the Go tools' archive."""
     wanted = dict(release.packages)
     if "typescript" in languages and release.typescript is not None:
         name, sha = release.typescript
@@ -886,6 +970,9 @@ def files(release: Release, languages: Sequence[str]) -> dict[str, str]:
         wanted |= release.java
     if "csharp" in languages and release.csharp is not None:
         name, sha = release.csharp
+        wanted[name] = sha
+    if "go" in languages and release.go is not None:
+        name, sha = release.go
         wanted[name] = sha
     return wanted
 
@@ -1268,6 +1355,73 @@ def csharp_build(
         )
         return None
     return into / "csharp" / "build.json"
+
+
+def install_go(release: Release, downloaded: Mapping[str, Path], home: Path) -> Path:
+    """The Go tools, in a directory of their own, never in the project's module: their
+    archive, checked once downloaded, unpacked as the directory the Go adapter is
+    given, the Go runtime's source (invarith's D132)."""
+    assert release.go is not None
+    tools = home / "go-tools"
+    unpack_tools(downloaded[release.go[0]], tools)
+    return tools
+
+
+def go_modules(
+    cli: str,
+    project: Path,
+    home: Path,
+    go: str,
+    tools: Path,
+    minutes: str,
+    environment: Mapping[str, str],
+    execute: Run,
+    out: TextIO,
+) -> Path | None:
+    """The modules that hold the project, which `invarith setup --language go
+    --in-place` downloads and builds where the project is, with the job's network,
+    and records, and this gives where, or None if the build failed. The build
+    compiles the project's packages, cgo's C code among them, so it runs as Java's
+    and C#'s builds do, on the job's PATH, with the project's `go`'s directory first,
+    without the job's means of asking for OIDC tokens. A build that fails, or is
+    still running after `minutes`, doesn't stop the step, since a project's `go.mod`
+    needn't mean its claims are bound in Go: the check goes on without the record,
+    each claim bound in Go unknown, and a warning says why."""
+    into = home / "go-setup"
+    command = [
+        cli,
+        "setup",
+        "--language",
+        "go",
+        "--in-place",
+        "--project",
+        str(project),
+        "--into",
+        str(into),
+        "--go-tools",
+        str(tools),
+    ]
+    path = os.pathsep.join([os.path.dirname(go), _job_path(environment)])
+    code = _set_up_in_place(command, path, minutes, environment, execute)
+    if code == TIMED_OUT:
+        print(
+            "::warning title=invarith::The project's Go build didn't finish within "
+            f"{minutes} minutes, the minutes input, so it was stopped. invarith "
+            "checks the project without it, so each claim bound in Go is unknown. "
+            "Keep Go's module and build caches between runs, as actions/setup-go "
+            "does, so the build is up to date.",
+            file=out,
+        )
+        return None
+    if code != 0:
+        print(
+            "::warning title=invarith::The project's Go build failed; its message is "
+            "above. invarith checks the project without it, so each claim bound in "
+            "Go is unknown.",
+            file=out,
+        )
+        return None
+    return into / "go" / "modules.json"
 
 
 def _set_up_in_place(

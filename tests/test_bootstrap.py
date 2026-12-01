@@ -1,15 +1,16 @@
 """bootstrap.py: which events it verifies, the release it names, the job's token, the
 Run API's links, the downloads and their checks, the installs and `invarith check`,
-for a Python project, a TypeScript one, a Java one, built with Gradle or Maven, and a
-C# one, with a project file or a solution.
+for a Python project, a TypeScript one, a Java one, built with Gradle or Maven, a C#
+one, with a project file or a solution, and a Go one, a module or a workspace.
 
 Most tests stand in for the network and for the commands it runs. The last ones run
 it for real, with uv, with npm for a TypeScript project, with the Java tools' jars
-for a Java project, and with the C# tools' archive for a C# project, against a
+for a Java project, and with the C# and the Go tools' archives for a C# and a Go
+project, against a
 stand-in for the Run API on this machine that serves small wheels, npm packages,
 jars and archives built here, so they need no package index. The CLI they install
-stands in for invarith's, recording how its setup and its check were run, so no Java
-or C# project is built."""
+stands in for invarith's, recording how its setup and its check were run, so no Java,
+C# or Go project is built."""
 
 import base64
 import hashlib
@@ -140,18 +141,19 @@ def pinned(wheel_path: Path) -> str:
 class Release:
     """An action release, with the packages it names, built here: its wheels, the
     TypeScript runtime's npm package, if it holds one, the Java tools' jars, if it
-    holds them, and the C# tools' archive, if it holds it."""
+    holds them, and the C# and the Go tools' archives, if it holds them."""
 
     action: Path
     packages: dict[str, Path]
     typescript: dict[str, Path] = field(default_factory=dict[str, Path])
     java: dict[str, Path] = field(default_factory=dict[str, Path])
     csharp: dict[str, Path] = field(default_factory=dict[str, Path])
+    go: dict[str, Path] = field(default_factory=dict[str, Path])
 
     @property
     def offered(self) -> dict[str, Path]:
         """What the Run API offers of the release."""
-        return self.packages | self.typescript | self.java | self.csharp
+        return self.packages | self.typescript | self.java | self.csharp | self.go
 
 
 def release(tmp_path: Path) -> Release:
@@ -1707,7 +1709,7 @@ def test_skip_languages_names_only_languages_it_can_leave_out(
     code, said = bootstrapped(variables, Network(given), commands)
     assert code == 2
     assert "The skip-languages input names" in said
-    assert "but it can leave out only typescript, java and csharp" in said
+    assert "but it can leave out only typescript, java, csharp and go" in said
     assert commands.run == []
 
 
@@ -1791,6 +1793,7 @@ def with_csharp(
         given.typescript,
         given.java,
         {CSHARP_TOOLS: archive},
+        given.go,
     )
 
 
@@ -2196,6 +2199,350 @@ def test_a_csharp_tools_archive_that_can_t_be_unpacked(
     assert not (tmp_path / "outside.dll").exists()
 
 
+# Go projects
+
+
+GO_TOOLS = f"invarith-go-tools-{VERSION}.tar.gz"
+# Go's markers, as invarith's Go adapter names them.
+GO_MARKERS = ["go.mod", "go.work"]
+# A few of the Go tools' files, the runtime's source, as the Go adapter reads them.
+GO_FILES = {
+    "go.mod": "module invarith.ai/runtime\n",
+    "harness.go": "package invarith\n",
+    "cmd/invarith-stdoverlay/main.go": "package main\n",
+}
+
+
+def with_go(
+    given: Release, tmp_path: Path, markers: Mapping[str, list[str]] | None = None
+) -> Release:
+    """The release, holding the Go tools: their archive, built here, under `go_tools`,
+    and each language's markers, under `markers`: by default, Go's, and those of
+    each other runtime the release holds."""
+    built = tmp_path / "built"
+    built.mkdir(exist_ok=True)
+    archive = tools_archive(built / GO_TOOLS, GO_FILES)
+    directory = given.action / "release"
+    named = json.loads((directory / "invarith.json").read_text())
+    named["go_tools"] = {GO_TOOLS: sha256(archive)}
+    if markers is None:
+        markers = {**named.get("markers", {}), "go": GO_MARKERS}
+        if given.typescript and "typescript" not in markers:
+            markers = {**markers, "typescript": ["package.json"]}
+    named["markers"] = dict(markers)
+    (directory / "invarith.json").write_text(json.dumps(named))
+    return Release(
+        given.action,
+        given.packages,
+        given.typescript,
+        given.java,
+        given.csharp,
+        {GO_TOOLS: archive},
+    )
+
+
+def go_project(tmp_path: Path, kind: str) -> Path:
+    """A small Go project: a package, and a go.mod, or only a go.work, in its
+    directory."""
+    project = tmp_path / "shop"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "line.go").write_text(
+        "package shop\n\ntype Line struct{ Cents int64 }\n"
+    )
+    if kind == "module":
+        (project / "go.mod").write_text("module example.com/shop\n\ngo 1.26\n")
+    else:
+        (project / "go.work").write_text("go 1.26\n\nuse ./shop\n")
+    return project
+
+
+def go_job(
+    tmp_path: Path, given: Release, kind: str = "module", **changes: str
+) -> dict[str, str]:
+    """A push's job for a Go project, with a go on its PATH."""
+    found = environment(
+        tmp_path,
+        given,
+        INVARITH_PROJECT=str(go_project(tmp_path, kind)),
+        INVARITH_JOB_PATH=str(job_bin(tmp_path, "go")),
+    )
+    found.update(changes)
+    return found
+
+
+@pytest.mark.parametrize("kind", ["module", "workspace"])
+def test_a_go_project(tmp_path: Path, given: Release, kind: str) -> None:
+    """For a project with a go.mod or a go.work, the Go tools' archive is downloaded
+    and checked with the wheels, and unpacked in a directory of its own. Once the
+    runtimes are installed, the modules that hold the project are downloaded and
+    built where it is, through `invarith setup --in-place`, given the Go tools, on
+    the job's PATH with the go's directory first, without the job's means of asking
+    for OIDC tokens, for at most the minutes input's time; then the check is given
+    the Go tools and the modules' record, with the same go first on its PATH."""
+    given = with_go(given, tmp_path)
+    variables = go_job(tmp_path, given, kind)
+    network, commands = Network(given), Commands()
+    code, said = bootstrapped(variables, network, commands)
+    assert code == 0, said
+    downloaded = {url.split("?")[0] for url, _ in network.calls}
+    assert f"https://storage.example/{GO_TOOLS}" in downloaded
+    home = tmp_path / "runner" / "invarith"
+    project = tmp_path / "shop"
+    go_tools = home / "go-tools"
+    assert {
+        p.relative_to(go_tools).as_posix(): p.read_text()
+        for p in go_tools.rglob("*")
+        if p.is_file()
+    } == GO_FILES
+    cli = str(home / "cli" / "bin" / "invarith")
+    (setup, setup_environment), (check, check_environment) = commands.run[-2:]
+    assert setup == [
+        cli,
+        "setup",
+        "--language",
+        "go",
+        "--in-place",
+        "--project",
+        str(project),
+        "--into",
+        str(home / "go-setup"),
+        "--go-tools",
+        str(go_tools),
+    ]
+    job_path = str(tmp_path / "job-bin")
+    assert setup_environment is not None
+    assert setup_environment["PATH"] == f"{job_path}:{job_path}"
+    assert "ACTIONS_ID_TOKEN_REQUEST_URL" not in setup_environment
+    assert "ACTIONS_ID_TOKEN_REQUEST_TOKEN" not in setup_environment
+    assert setup_environment["GITHUB_EVENT_NAME"] == "push"  # the job's, otherwise
+    assert commands.timeouts[-2] == 15 * 60
+    assert set(commands.timeouts[:-2] + commands.timeouts[-1:]) == {None}
+    assert check == [
+        cli,
+        "--server",
+        SERVER,
+        "check",
+        "--project",
+        str(project),
+        "--python",
+        sys.executable,
+        "--tools",
+        str(home / "tools"),
+        "--go-tools",
+        str(go_tools),
+        "--go-modules",
+        str(home / "go-setup" / "go" / "modules.json"),
+        "--minutes",
+        "15",
+    ]
+    assert check_environment is not None
+    assert check_environment["PATH"] == f"{job_path}:{job_path}"
+
+
+def test_a_project_without_a_go_module(tmp_path: Path, given: Release) -> None:
+    """Without a go.mod or a go.work in the project's directory itself, as in one
+    holding only Go sources, or a module below it, nothing is downloaded or
+    installed for Go, and no go is needed."""
+    given = with_go(given, tmp_path)
+    project = go_project(tmp_path, "module")
+    (project / "go.mod").unlink()
+    (project / "tools").mkdir()
+    (project / "tools" / "go.mod").write_text("module example.com/tools\n")
+    variables = environment(tmp_path, given, INVARITH_PROJECT=str(project))
+    network, commands = Network(given), Commands()
+    code, said = bootstrapped(variables, network, commands)
+    assert code == 0, said
+    assert not any(GO_TOOLS in url for url, _ in network.calls)
+    assert not any("setup" in command for command, _ in commands.run)
+    assert "--go-tools" not in commands.run[-1][0]
+
+
+@pytest.mark.parametrize(
+    "change", ["two archives", "a short checksum", "a path", "another name"]
+)
+def test_a_release_s_go_tools_that_aren_t_whole(
+    tmp_path: Path, given: Release, change: str
+) -> None:
+    given = with_go(given, tmp_path)
+    named_path = given.action / "release" / "invarith.json"
+    named = json.loads(named_path.read_text())
+    sha = named["go_tools"][GO_TOOLS]
+    named["go_tools"] = {
+        "two archives": {GO_TOOLS: sha, "invarith-go-tools-0.7.0.tar.gz": sha},
+        "a short checksum": {GO_TOOLS: sha[:10]},
+        "a path": {f"x/{GO_TOOLS}": sha},
+        "another name": {CSHARP_TOOLS: sha},
+    }[change]
+    named_path.write_text(json.dumps(named))
+    code, said = bootstrapped(go_job(tmp_path, given), Network(given), Commands())
+    assert code == 2
+    assert "needs the Go tools' archive, and its SHA-256, under go_tools" in said
+
+
+@pytest.mark.parametrize(
+    ("holds", "markers", "problem"),
+    [
+        (True, {}, "holds the Go runtime, but names no markers for it"),
+        (False, {"go": GO_MARKERS}, "names markers for go, but holds no"),
+    ],
+    ids=["none for Go", "Go's without its runtime"],
+)
+def test_a_release_s_go_markers_that_can_t_be_used(
+    tmp_path: Path,
+    given: Release,
+    holds: bool,
+    markers: dict[str, object],
+    problem: str,
+) -> None:
+    named_path = given.action / "release" / "invarith.json"
+    if holds:
+        given = with_go(given, tmp_path)
+    named = json.loads(named_path.read_text())
+    named["markers"] = markers
+    named_path.write_text(json.dumps(named))
+    code, said = bootstrapped(go_job(tmp_path, given), Network(given), Commands())
+    assert code == 2
+    assert problem in said
+
+
+def test_a_go_project_s_go_input(tmp_path: Path, given: Release) -> None:
+    """The go input names the project's go, by a path, whose directory comes first on
+    the build's PATH and on the check's, so both build with it."""
+    given = with_go(given, tmp_path)
+    go = job_bin(tmp_path / "go-1.26", "go") / "go"
+    variables = go_job(tmp_path, given, INVARITH_GO=str(go))
+    commands = Commands()
+    code, said = bootstrapped(variables, Network(given), commands)
+    assert code == 0, said
+    (_, setup_environment), (_, check_environment) = commands.run[-2:]
+    assert setup_environment is not None
+    assert check_environment is not None
+    assert setup_environment["PATH"].split(":")[0] == str(go.parent)
+    assert check_environment["PATH"].split(":")[0] == str(go.parent)
+
+
+def test_a_go_project_without_go(tmp_path: Path, given: Release) -> None:
+    """With the go input at its default and no go found, the project's go.mod needn't
+    mean its claims are bound in Go: a warning says so, the Go tools aren't
+    downloaded or installed, and the check isn't given them. A go input the workflow
+    sets must be found."""
+    given = with_go(given, tmp_path)
+    empty = job_bin(tmp_path / "empty")
+    variables = go_job(tmp_path, given, INVARITH_JOB_PATH=str(empty))
+    network, commands = Network(given), Commands()
+    code, said = bootstrapped(variables, network, commands)
+    assert code == 0, said
+    assert said.startswith(
+        "::warning title=invarith::The project has a Go module, but go wasn't found, "
+        "so invarith checks it without its Go tools, and each claim bound in Go is "
+        "unknown. To check one, set up Go before the invarith step, such as with "
+        "actions/setup-go, or set the go input to the project's go."
+    )
+    assert not any(GO_TOOLS in url for url, _ in network.calls)
+    assert not any("setup" in command for command, _ in commands.run)
+    assert "--go-tools" not in commands.run[-1][0]
+    variables["INVARITH_GO"] = "go1.26"
+    code, said = bootstrapped(variables, Network(given), Commands())
+    assert code == 2
+    assert "The project's go, the go input, is go1.26, but go1.26 wasn't found" in said
+
+
+def test_a_go_project_without_go_or_python(tmp_path: Path, given: Release) -> None:
+    given = with_go(given, tmp_path)
+    empty = job_bin(tmp_path / "empty")
+    variables = go_job(
+        tmp_path, given, INVARITH_JOB_PATH=str(empty), INVARITH_PYTHON="python"
+    )
+    network = Network(given)
+    code, said = bootstrapped(variables, network, Commands())
+    assert code == 2
+    assert (
+        "The project has a Go module, but go wasn't found, and no python was found "
+        "either, so invarith has nothing to check it on. Set up Go before the "
+        "invarith step, such as with actions/setup-go, or set the go input to the "
+        "project's go." in said
+    )
+    assert network.calls == []
+
+
+def test_a_go_project_needs_no_python(tmp_path: Path, given: Release) -> None:
+    given = with_go(given, tmp_path)
+    variables = go_job(tmp_path, given, INVARITH_PYTHON="python")
+    commands = Commands()
+    code, said = bootstrapped(variables, Network(given), commands)
+    assert code == 0, said
+    assert (
+        "::notice title=invarith::No python was found, so invarith checks this Go "
+        in said
+    )
+    check = commands.run[-1][0]
+    assert "--python" not in check
+    assert "--go-tools" in check
+
+
+def test_a_go_build_that_fails(tmp_path: Path, given: Release) -> None:
+    """The step goes on without the modules' record, since a go.mod needn't mean the
+    project's claims are bound in Go: the check is given the Go tools, so each claim
+    bound in Go is unknown, saying why, and a warning says the build failed."""
+    given = with_go(given, tmp_path)
+    commands = Commands(exits={"setup": 1})
+    code, said = bootstrapped(go_job(tmp_path, given), Network(given), commands)
+    assert code == 0, said
+    assert "::warning title=invarith::The project's Go build failed" in said
+    check = commands.run[-1][0]
+    assert "--go-tools" in check
+    assert "--go-modules" not in check
+
+
+def test_a_go_build_that_runs_past_its_time(tmp_path: Path, given: Release) -> None:
+    given = with_go(given, tmp_path)
+    commands = Commands(exits={"setup": bootstrap.TIMED_OUT})
+    variables = go_job(tmp_path, given, INVARITH_MINUTES="3")
+    code, said = bootstrapped(variables, Network(given), commands)
+    assert code == 0, said
+    assert commands.timeouts[-2] == 3 * 60
+    assert (
+        "::warning title=invarith::The project's Go build didn't finish within 3 "
+        "minutes, the minutes input, so it was stopped." in said
+    )
+    assert "--go-modules" not in commands.run[-1][0]
+
+
+def test_skip_languages_leaves_go_out(tmp_path: Path, given: Release) -> None:
+    given = with_go(given, tmp_path)
+    empty = job_bin(tmp_path / "empty")
+    variables = go_job(
+        tmp_path, given, INVARITH_JOB_PATH=str(empty), INVARITH_SKIP_LANGUAGES="go"
+    )
+    network, commands = Network(given), Commands()
+    code, said = bootstrapped(variables, network, commands)
+    assert code == 0, said
+    assert said.startswith(
+        "::notice title=invarith::The project has Go files, but the skip-languages "
+        "input leaves Go out, so invarith checks it without its Go runtime, and "
+        "can't check a claim bound in Go.\n"
+    )
+    assert not any(GO_TOOLS in url for url, _ in network.calls)
+    assert not any("setup" in command for command, _ in commands.run)
+
+
+def test_a_go_tools_archive_that_can_t_be_unpacked(
+    tmp_path: Path, given: Release
+) -> None:
+    given = with_go(given, tmp_path)
+    archive = given.go[GO_TOOLS]
+    entry = tarfile.TarInfo("harness.go.link")
+    entry.type, entry.linkname = tarfile.SYMTYPE, "/etc/passwd"
+    _with_member(archive, entry)
+    named_path = given.action / "release" / "invarith.json"
+    named = json.loads(named_path.read_text())
+    named["go_tools"] = {GO_TOOLS: sha256(archive)}
+    named_path.write_text(json.dumps(named))
+    code, said = bootstrapped(go_job(tmp_path, given), Network(given), Commands())
+    assert code == 2
+    assert f"{GO_TOOLS} holds harness.go.link, which isn't a file" in said
+
+
 # For real: uv, and a stand-in for the Run API on this machine
 
 
@@ -2499,6 +2846,53 @@ def test_the_csharp_tools_installed_and_checked(tmp_path: Path, given: Release) 
         "--minutes",
         "15",
     ]
+    assert check["token"] is True  # the check starts the run with it
+
+
+def test_the_go_tools_installed_and_checked(tmp_path: Path, given: Release) -> None:
+    """For a small Go module, the archive downloaded from the stand-in for the Run API
+    and checked, unpacked beside the project's environment, then the CLI's setup run
+    in place, without the job's means of asking for OIDC tokens, and the check run
+    with the record it wrote, both with the project's go first on the PATH."""
+    given = with_go(given, tmp_path)
+    with served_release(given) as address:
+        variables = for_real(tmp_path, given, address)
+        project = go_project(tmp_path, "module")
+        go = job_bin(tmp_path / "sdk", "go") / "go"
+        variables["INVARITH_PROJECT"] = str(project)
+        variables["INVARITH_GO"] = str(go)
+        out = io.StringIO()
+        code = bootstrap.main(variables, out=out)
+    assert code == 1, out.getvalue()
+    home = tmp_path / "runner" / "invarith"
+    go_tools = home / "go-tools"
+    for name, content in GO_FILES.items():
+        assert (go_tools / name).read_text() == content
+    setup = json.loads((tmp_path / "record.json.setup").read_text())
+    assert setup["argv"] == [
+        "setup",
+        "--language",
+        "go",
+        "--in-place",
+        "--project",
+        str(project),
+        "--into",
+        str(home / "go-setup"),
+        "--go-tools",
+        str(go_tools),
+    ]
+    assert setup["path"] == f"{go.parent}:{variables['INVARITH_JOB_PATH']}"
+    assert setup["token"] is False
+    check = json.loads((tmp_path / "record.json").read_text())
+    assert check["argv"][check["argv"].index("--go-tools") :] == [
+        "--go-tools",
+        str(go_tools),
+        "--go-modules",
+        str(home / "go-setup" / "go" / "modules.json"),
+        "--minutes",
+        "15",
+    ]
+    assert check["path"] == f"{go.parent}:{variables['INVARITH_JOB_PATH']}"
     assert check["token"] is True  # the check starts the run with it
 
 

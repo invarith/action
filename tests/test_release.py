@@ -109,6 +109,16 @@ def with_csharp(release: Path) -> Path:
     return release
 
 
+def with_go(release: Path) -> Path:
+    """The release, holding the Go tools' archive, and Go's markers, beside the
+    others'."""
+    named = json.loads((release / "invarith.json").read_text())
+    named["go_tools"] = {"invarith-go-tools-0.6.0.tar.gz": "7" * 64}
+    named["markers"] = {**named.get("markers", {}), "go": ["go.mod", "go.work"]}
+    (release / "invarith.json").write_text(json.dumps(named))
+    return release
+
+
 def check_release(directory: Path) -> None:
     """The bootstrapper reads the release, every pinned package has a version and a
     hash, or an npm registry URL and an integrity, and none is an invarith package;
@@ -181,6 +191,16 @@ def test_a_release_with_the_csharp_tools(release: Path) -> None:
     named = bootstrap.read_release(directory)
     assert named.csharp == ("invarith-csharp-tools-0.6.0.tar.gz", "6" * 64)
     assert named.markers["csharp"] == ("*.csproj", "*.sln", "*.slnx", "global.json")
+
+
+def test_a_release_with_the_go_tools(release: Path) -> None:
+    """The bootstrapper reads the Go tools' archive and Go's markers, if the release
+    holds them."""
+    directory = with_go(with_csharp(with_java(with_typescript(release))))
+    check_release(directory)
+    named = bootstrap.read_release(directory)
+    assert named.go == ("invarith-go-tools-0.6.0.tar.gz", "7" * 64)
+    assert named.markers["go"] == ("go.mod", "go.work")
 
 
 @pytest.mark.parametrize(
@@ -287,6 +307,15 @@ def test_the_notes_with_the_csharp_tools(release: Path) -> None:
     written = notes(with_csharp(release))
     assert f"| `invarith-csharp-tools-0.6.0.tar.gz` | `{'6' * 64}` |" in written
     assert "The C# tools' archive holds the C# runtime's assembly" in written
+
+
+def test_the_notes_with_the_go_tools(release: Path) -> None:
+    """The Go tools' archive is among invarith's packages, and the notes say what it
+    holds; a release without it says nothing of it."""
+    assert "Go tools' archive" not in notes(with_csharp(release))
+    written = notes(with_go(release))
+    assert f"| `invarith-go-tools-0.6.0.tar.gz` | `{'7' * 64}` |" in written
+    assert "The Go tools' archive holds the Go runtime's source" in written
 
 
 def test_the_command(

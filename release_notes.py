@@ -55,6 +55,7 @@ def notes(directory: Path | None = None) -> str:
         | named.get("typescript_runtime", {})
         | named.get("java_runtime", {})
         | named.get("csharp_tools", {})
+        | named.get("go_tools", {})
     )
     lines = [
         f"invarith/action v{at} runs invarith {at}: it downloads invarith's "
@@ -82,6 +83,13 @@ def notes(directory: Path | None = None) -> str:
             "beside it, and the C# tools' program, with Mono.Cecil and Roslyn. "
             "invarith's own release notes list each file in it, with its SHA-256, and "
             "give those packages' versions.",
+        ]
+    if named.get("go_tools"):
+        lines += [
+            "",
+            "The Go tools' archive holds the Go runtime's source, which the project's "
+            "own Go compiles, and needs no third-party package. invarith's own "
+            "release notes list each file in it, with its SHA-256.",
         ]
     for title, name in (
         ("Pinned for the CLI and the verifier", "cli.txt"),
