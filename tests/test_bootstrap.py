@@ -1,13 +1,15 @@
 """bootstrap.py: which events it verifies, the release it names, the job's token, the
 Run API's links, the downloads and their checks, the installs and `invarith check`,
-for a Python project, a TypeScript one and a Java one, built with Gradle or Maven.
+for a Python project, a TypeScript one, a Java one, built with Gradle or Maven, and a
+C# one, with a project file or a solution.
 
 Most tests stand in for the network and for the commands it runs. The last ones run
-it for real, with uv, with npm for a TypeScript project, and with the Java tools'
-jars for a Java project, against a stand-in for the Run API on this machine that
-serves small wheels, npm packages and jars built here, so they need no package
-index. The CLI they install stands in for invarith's, recording how its setup and
-its check were run, so no Java project is built."""
+it for real, with uv, with npm for a TypeScript project, with the Java tools' jars
+for a Java project, and with the C# tools' archive for a C# project, against a
+stand-in for the Run API on this machine that serves small wheels, npm packages,
+jars and archives built here, so they need no package index. The CLI they install
+stands in for invarith's, recording how its setup and its check were run, so no Java
+or C# project is built."""
 
 import base64
 import hashlib
@@ -137,18 +139,19 @@ def pinned(wheel_path: Path) -> str:
 @dataclass
 class Release:
     """An action release, with the packages it names, built here: its wheels, the
-    TypeScript runtime's npm package, if it holds one, and the Java tools' jars, if it
-    holds them."""
+    TypeScript runtime's npm package, if it holds one, the Java tools' jars, if it
+    holds them, and the C# tools' archive, if it holds it."""
 
     action: Path
     packages: dict[str, Path]
     typescript: dict[str, Path] = field(default_factory=dict[str, Path])
     java: dict[str, Path] = field(default_factory=dict[str, Path])
+    csharp: dict[str, Path] = field(default_factory=dict[str, Path])
 
     @property
     def offered(self) -> dict[str, Path]:
         """What the Run API offers of the release."""
-        return self.packages | self.typescript | self.java
+        return self.packages | self.typescript | self.java | self.csharp
 
 
 def release(tmp_path: Path) -> Release:
@@ -1704,7 +1707,7 @@ def test_skip_languages_names_only_languages_it_can_leave_out(
     code, said = bootstrapped(variables, Network(given), commands)
     assert code == 2
     assert "The skip-languages input names" in said
-    assert "but it can leave out only typescript and java" in said
+    assert "but it can leave out only typescript, java and csharp" in said
     assert commands.run == []
 
 
@@ -1723,6 +1726,429 @@ def test_a_java_build_that_can_t_give_its_classpath(
     assert "check" in check
     assert "--java-tools" in check
     assert "--java-classpath" not in check
+
+
+# C# projects
+
+
+CSHARP_TOOLS = f"invarith-csharp-tools-{VERSION}.tar.gz"
+# C#'s markers, as invarith's C# adapter names them: project files and solutions, as
+# patterns of a file's name, and global.json.
+CSHARP_MARKERS = ["*.csproj", "*.sln", "*.slnx", "global.json"]
+# The C# tools' files, as the C# adapter reads them.
+CSHARP_FILES = {
+    "Invarith.Runtime.dll": "the runtime",
+    "invarith-harmony/0Harmony.dll": "Lib.Harmony",
+    "invarith-tools/Invarith.Tools.dll": "the tools' program",
+}
+
+
+def tools_archive(path: Path, files: Mapping[str, str]) -> Path:
+    """A gzipped tar of `files`, by their paths, each directory before what it holds,
+    as invarith's release writes a tools' archive."""
+    directories = sorted(
+        {
+            "/".join(name.split("/")[:end])
+            for name in files
+            for end in range(1, name.count("/") + 1)
+        }
+    )
+    with tarfile.open(path, "w:gz") as archive:
+        for name in directories:
+            member = tarfile.TarInfo(name)
+            member.type = tarfile.DIRTYPE
+            member.mode = 0o755
+            archive.addfile(member)
+        for name, content in sorted(files.items()):
+            data = content.encode()
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            member.mode = 0o644
+            archive.addfile(member, io.BytesIO(data))
+    return path
+
+
+def with_csharp(
+    given: Release, tmp_path: Path, markers: Mapping[str, list[str]] | None = None
+) -> Release:
+    """The release, holding the C# tools: their archive, built here, under
+    `csharp_tools`, and each language's markers, under `markers`: by default, C#'s,
+    and those of each other runtime the release holds."""
+    built = tmp_path / "built"
+    archive = tools_archive(built / CSHARP_TOOLS, CSHARP_FILES)
+    directory = given.action / "release"
+    named = json.loads((directory / "invarith.json").read_text())
+    named["csharp_tools"] = {CSHARP_TOOLS: sha256(archive)}
+    if markers is None:
+        markers = {**named.get("markers", {}), "csharp": CSHARP_MARKERS}
+        if given.typescript and "typescript" not in markers:
+            markers = {**markers, "typescript": ["package.json"]}
+    named["markers"] = dict(markers)
+    (directory / "invarith.json").write_text(json.dumps(named))
+    return Release(
+        given.action,
+        given.packages,
+        given.typescript,
+        given.java,
+        {CSHARP_TOOLS: archive},
+    )
+
+
+def csharp_project(tmp_path: Path, kind: str) -> Path:
+    """A small C# project: a class, and a project file, a solution beside it, or only
+    a global.json, in its directory."""
+    project = tmp_path / "shop"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "Line.cs").write_text(
+        "namespace Shop;\n\npublic record Line(long Cents);\n"
+    )
+    if kind == "project":
+        (project / "Shop.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk" />\n')
+    elif kind == "solution":
+        (project / "Shop.sln").write_text("Microsoft Visual Studio Solution File\n")
+    else:
+        (project / "global.json").write_text('{"sdk": {"version": "10.0.100"}}\n')
+    return project
+
+
+def csharp_job(
+    tmp_path: Path, given: Release, kind: str = "project", **changes: str
+) -> dict[str, str]:
+    """A push's job for a C# project, with a dotnet on its PATH."""
+    found = environment(
+        tmp_path,
+        given,
+        INVARITH_PROJECT=str(csharp_project(tmp_path, kind)),
+        INVARITH_JOB_PATH=str(job_bin(tmp_path, "dotnet")),
+    )
+    found.update(changes)
+    return found
+
+
+@pytest.mark.parametrize("kind", ["project", "solution", "global.json"])
+def test_a_csharp_project(tmp_path: Path, given: Release, kind: str) -> None:
+    """For a project with a project file, a solution or a global.json, the C# tools'
+    archive is downloaded and checked with the wheels, and unpacked in a directory of
+    its own. Once the runtimes are installed, the project's own build builds it where
+    it is, through `invarith setup --in-place`, on the job's PATH with the dotnet's
+    directory first, without the job's means of asking for OIDC tokens, for at most
+    the minutes input's time; then the check is given the project's dotnet, the C#
+    tools and the build's record."""
+    given = with_csharp(given, tmp_path)
+    variables = csharp_job(tmp_path, given, kind)
+    network, commands = Network(given), Commands()
+    code, said = bootstrapped(variables, network, commands)
+    assert code == 0, said
+    downloaded = {url.split("?")[0] for url, _ in network.calls}
+    assert f"https://storage.example/{CSHARP_TOOLS}" in downloaded
+    home = tmp_path / "runner" / "invarith"
+    project = tmp_path / "shop"
+    csharp_tools = home / "csharp-tools"
+    assert {
+        p.relative_to(csharp_tools).as_posix(): p.read_text()
+        for p in csharp_tools.rglob("*")
+        if p.is_file()
+    } == CSHARP_FILES
+    cli = str(home / "cli" / "bin" / "invarith")
+    (setup, setup_environment), (check, _) = commands.run[-2:]
+    assert setup == [
+        cli,
+        "setup",
+        "--language",
+        "csharp",
+        "--in-place",
+        "--project",
+        str(project),
+        "--into",
+        str(home / "csharp-setup"),
+    ]
+    job_path = str(tmp_path / "job-bin")
+    assert setup_environment is not None
+    assert setup_environment["PATH"] == f"{job_path}:{job_path}"
+    assert "ACTIONS_ID_TOKEN_REQUEST_URL" not in setup_environment
+    assert "ACTIONS_ID_TOKEN_REQUEST_TOKEN" not in setup_environment
+    assert setup_environment["GITHUB_EVENT_NAME"] == "push"  # the job's, otherwise
+    assert commands.timeouts[-2] == 15 * 60
+    assert set(commands.timeouts[:-2] + commands.timeouts[-1:]) == {None}
+    assert check == [
+        cli,
+        "--server",
+        SERVER,
+        "check",
+        "--project",
+        str(project),
+        "--python",
+        sys.executable,
+        "--tools",
+        str(home / "tools"),
+        "--dotnet",
+        str(tmp_path / "job-bin" / "dotnet"),
+        "--csharp-tools",
+        str(csharp_tools),
+        "--csharp-build",
+        str(home / "csharp-setup" / "csharp" / "build.json"),
+        "--minutes",
+        "15",
+    ]
+
+
+def test_a_project_without_a_csharp_build(tmp_path: Path, given: Release) -> None:
+    """A pattern among C#'s markers matches a file in the project's directory itself:
+    not a directory of that name, nor a file in a directory below. Without a match,
+    as in a project holding only C# sources, nothing is downloaded or installed for
+    C#, and no dotnet is needed."""
+    given = with_csharp(given, tmp_path)
+    project = csharp_project(tmp_path, "project")
+    (project / "Shop.csproj").unlink()
+    (project / "Old.csproj").mkdir()
+    (project / "src").mkdir()
+    (project / "src" / "Shop.csproj").write_text("<Project />\n")
+    variables = environment(tmp_path, given, INVARITH_PROJECT=str(project))
+    network, commands = Network(given), Commands()
+    code, said = bootstrapped(variables, network, commands)
+    assert code == 0, said
+    assert not any(CSHARP_TOOLS in url for url, _ in network.calls)
+    assert not any("setup" in command for command, _ in commands.run)
+    assert "--dotnet" not in commands.run[-1][0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["two archives", "a short checksum", "a path", "not a gzipped tar", "another name"],
+)
+def test_a_release_s_csharp_tools_that_aren_t_whole(
+    tmp_path: Path, given: Release, change: str
+) -> None:
+    given = with_csharp(given, tmp_path)
+    named_path = given.action / "release" / "invarith.json"
+    named = json.loads(named_path.read_text())
+    sha = named["csharp_tools"][CSHARP_TOOLS]
+    named["csharp_tools"] = {
+        "two archives": {CSHARP_TOOLS: sha, "invarith-csharp-tools-0.7.0.tar.gz": sha},
+        "a short checksum": {CSHARP_TOOLS: sha[:10]},
+        "a path": {f"x/{CSHARP_TOOLS}": sha},
+        "not a gzipped tar": {f"invarith-csharp-tools-{VERSION}.zip": sha},
+        "another name": {f"invarith-tools-{VERSION}.tar.gz": sha},
+    }[change]
+    named_path.write_text(json.dumps(named))
+    code, said = bootstrapped(csharp_job(tmp_path, given), Network(given), Commands())
+    assert code == 2
+    assert "needs the C# tools' archive, and its SHA-256, under csharp_tools" in said
+
+
+@pytest.mark.parametrize(
+    ("holds", "markers", "problem"),
+    [
+        (True, {}, "holds the C# runtime, but names no markers for it"),
+        (False, {"csharp": CSHARP_MARKERS}, "names markers for csharp, but holds no"),
+        (True, {"csharp": ["src/*.csproj"]}, "as a list of the names of files"),
+    ],
+    ids=["none for C#", "C#'s without its runtime", "a pattern below"],
+)
+def test_a_release_s_csharp_markers_that_can_t_be_used(
+    tmp_path: Path,
+    given: Release,
+    holds: bool,
+    markers: dict[str, object],
+    problem: str,
+) -> None:
+    named_path = given.action / "release" / "invarith.json"
+    if holds:
+        given = with_csharp(given, tmp_path)
+    named = json.loads(named_path.read_text())
+    named["markers"] = markers
+    named_path.write_text(json.dumps(named))
+    code, said = bootstrapped(csharp_job(tmp_path, given), Network(given), Commands())
+    assert code == 2
+    assert problem in said
+
+
+def test_a_csharp_project_s_dotnet_input(tmp_path: Path, given: Release) -> None:
+    """The dotnet input names the project's dotnet, by a path, which the check is
+    given, and whose directory comes first on the build's PATH, so the in-place build
+    runs with it."""
+    given = with_csharp(given, tmp_path)
+    dotnet = job_bin(tmp_path / "dotnet-10", "dotnet") / "dotnet"
+    variables = csharp_job(tmp_path, given, INVARITH_DOTNET=str(dotnet))
+    commands = Commands()
+    code, said = bootstrapped(variables, Network(given), commands)
+    assert code == 0, said
+    (_, setup_environment), (check, _) = commands.run[-2:]
+    assert setup_environment is not None
+    assert setup_environment["PATH"].split(":")[0] == str(dotnet.parent)
+    assert check[check.index("--dotnet") + 1] == str(dotnet)
+
+
+def test_a_csharp_project_without_dotnet(tmp_path: Path, given: Release) -> None:
+    """With the dotnet input at its default and no dotnet found, the project's files
+    needn't mean its claims are bound in C#: a warning says so, the C# tools aren't
+    downloaded or installed, and the check isn't given them. A dotnet input the
+    workflow sets must be found."""
+    given = with_csharp(given, tmp_path)
+    empty = job_bin(tmp_path / "empty")
+    variables = csharp_job(tmp_path, given, INVARITH_JOB_PATH=str(empty))
+    network, commands = Network(given), Commands()
+    code, said = bootstrapped(variables, network, commands)
+    assert code == 0, said
+    assert said.startswith(
+        "::warning title=invarith::The project has a C# project, but dotnet wasn't "
+        "found, so invarith checks it without its C# tools, and each claim bound in "
+        "C# is unknown. To check one, set up .NET before the invarith step, such as "
+        "with actions/setup-dotnet, or set the dotnet input to the project's dotnet."
+    )
+    assert not any(CSHARP_TOOLS in url for url, _ in network.calls)
+    assert not any("setup" in command for command, _ in commands.run)
+    assert "--dotnet" not in commands.run[-1][0]
+    variables["INVARITH_DOTNET"] = "dotnet-10"
+    code, said = bootstrapped(variables, Network(given), Commands())
+    assert code == 2
+    assert (
+        "The project's dotnet, the dotnet input, is dotnet-10, but dotnet-10 wasn't "
+        "found" in said
+    )
+
+
+def test_a_csharp_project_without_dotnet_or_python(
+    tmp_path: Path, given: Release
+) -> None:
+    """With neither a dotnet nor an interpreter, invarith has nothing to check the
+    project on, so the step stops, saying either would do, before asking for a
+    token."""
+    given = with_csharp(given, tmp_path)
+    empty = job_bin(tmp_path / "empty")
+    variables = csharp_job(
+        tmp_path, given, INVARITH_JOB_PATH=str(empty), INVARITH_PYTHON="python"
+    )
+    network = Network(given)
+    code, said = bootstrapped(variables, network, Commands())
+    assert code == 2
+    assert (
+        "The project has a C# project, but dotnet wasn't found, and no python was "
+        "found either, so invarith has nothing to check it on. Set up .NET" in said
+    )
+    assert network.calls == []
+
+
+def test_a_csharp_project_needs_no_python(tmp_path: Path, given: Release) -> None:
+    """With the python input at its default and none found, a C# project is checked
+    without its Python runtime, with a notice."""
+    given = with_csharp(given, tmp_path)
+    variables = csharp_job(tmp_path, given, INVARITH_PYTHON="python")
+    commands = Commands()
+    code, said = bootstrapped(variables, Network(given), commands)
+    assert code == 0, said
+    assert (
+        "::notice title=invarith::No python was found, so invarith checks this C# "
+        in said
+    )
+    check = commands.run[-1][0]
+    assert "--python" not in check
+    assert "--csharp-tools" in check
+
+
+def test_a_csharp_build_that_fails(tmp_path: Path, given: Release) -> None:
+    """The step goes on without the build's record, since the project's files needn't
+    mean its claims are bound in C#: the check is given the C# tools, so each claim
+    bound in C# is unknown, saying why, and a warning says the build failed."""
+    given = with_csharp(given, tmp_path)
+    commands = Commands(exits={"setup": 1})
+    code, said = bootstrapped(csharp_job(tmp_path, given), Network(given), commands)
+    assert code == 0, said
+    assert "::warning title=invarith::The project's C# build failed" in said
+    check = commands.run[-1][0]
+    assert "--csharp-tools" in check
+    assert "--csharp-build" not in check
+
+
+def test_a_csharp_build_that_runs_past_its_time(tmp_path: Path, given: Release) -> None:
+    given = with_csharp(given, tmp_path)
+    commands = Commands(exits={"setup": bootstrap.TIMED_OUT})
+    variables = csharp_job(tmp_path, given, INVARITH_MINUTES="2")
+    code, said = bootstrapped(variables, Network(given), commands)
+    assert code == 0, said
+    assert commands.timeouts[-2] == 2 * 60
+    assert (
+        "::warning title=invarith::The project's C# build didn't finish within 2 "
+        "minutes, the minutes input, so it was stopped." in said
+    )
+    assert "--csharp-build" not in commands.run[-1][0]
+
+
+def test_skip_languages_leaves_csharp_out(tmp_path: Path, given: Release) -> None:
+    """With `skip-languages: csharp`, a project with a C# project file is checked
+    without the C# tools: none are downloaded, its build isn't run, no dotnet is
+    needed, and a notice says so."""
+    given = with_csharp(given, tmp_path)
+    empty = job_bin(tmp_path / "empty")
+    variables = csharp_job(
+        tmp_path, given, INVARITH_JOB_PATH=str(empty), INVARITH_SKIP_LANGUAGES="CSharp"
+    )
+    network, commands = Network(given), Commands()
+    code, said = bootstrapped(variables, network, commands)
+    assert code == 0, said
+    assert said.startswith(
+        "::notice title=invarith::The project has C# files, but the skip-languages "
+        "input leaves C# out, so invarith checks it without its C# runtime, and "
+        "can't check a claim bound in C#.\n"
+    )
+    assert not any(CSHARP_TOOLS in url for url, _ in network.calls)
+    assert not any("setup" in command for command, _ in commands.run)
+
+
+def test_a_project_with_both_a_java_build_and_a_csharp_project(
+    tmp_path: Path, given: Release
+) -> None:
+    """Each runtime is installed, and each build run, Java's first, and the check is
+    given both."""
+    given = with_csharp(with_java(given, tmp_path), tmp_path)
+    variables = csharp_job(tmp_path, given)
+    (tmp_path / "shop" / "pom.xml").write_text("<project />\n")
+    variables["INVARITH_JOB_PATH"] = str(job_bin(tmp_path, "dotnet", "java", "javac"))
+    commands = Commands()
+    code, said = bootstrapped(variables, Network(given), commands)
+    assert code == 0, said
+    setups = [command for command, _ in commands.run if "setup" in command]
+    assert [command[command.index("--language") + 1] for command in setups] == [
+        "java",
+        "csharp",
+    ]
+    check = commands.run[-1][0]
+    assert "--java-classpath" in check
+    assert "--csharp-build" in check
+
+
+@pytest.mark.parametrize(
+    "member",
+    ["a link", "an absolute path", "a path up", "a device"],
+)
+def test_a_csharp_tools_archive_that_can_t_be_unpacked(
+    tmp_path: Path, given: Release, member: str
+) -> None:
+    """The archive holds only files and directories, each inside it: anything else
+    stops the step, and nothing is extracted."""
+    given = with_csharp(given, tmp_path)
+    archive = given.csharp[CSHARP_TOOLS]
+    entry = tarfile.TarInfo(
+        {
+            "a link": "Invarith.Runtime.dll.link",
+            "an absolute path": "/etc/invarith",
+            "a path up": "../outside.dll",
+            "a device": "device",
+        }[member]
+    )
+    if member == "a link":
+        entry.type, entry.linkname = tarfile.SYMTYPE, "/etc/passwd"
+    elif member == "a device":
+        entry.type = tarfile.CHRTYPE
+    _with_member(archive, entry)
+    named_path = given.action / "release" / "invarith.json"
+    named = json.loads(named_path.read_text())
+    named["csharp_tools"] = {CSHARP_TOOLS: sha256(archive)}
+    named_path.write_text(json.dumps(named))
+    code, said = bootstrapped(csharp_job(tmp_path, given), Network(given), Commands())
+    assert code == 2
+    assert f"{CSHARP_TOOLS} holds" in said
+    assert not (tmp_path / "outside.dll").exists()
 
 
 # For real: uv, and a stand-in for the Run API on this machine
@@ -1979,6 +2405,52 @@ def test_the_java_tools_installed_and_checked(tmp_path: Path, given: Release) ->
         str(java_tools),
         "--java-classpath",
         str(home / "java-setup" / "java" / "classpath.json"),
+        "--minutes",
+        "15",
+    ]
+    assert check["token"] is True  # the check starts the run with it
+
+
+def test_the_csharp_tools_installed_and_checked(tmp_path: Path, given: Release) -> None:
+    """For a small C# project, the archive downloaded from the stand-in for the Run API
+    and checked, unpacked beside the project's environment, then the CLI's setup run
+    in place, without the job's means of asking for OIDC tokens, and the check run
+    with the record it wrote."""
+    given = with_csharp(given, tmp_path)
+    with served_release(given) as address:
+        variables = for_real(tmp_path, given, address)
+        project = csharp_project(tmp_path, "project")
+        dotnet = job_bin(tmp_path / "sdk", "dotnet") / "dotnet"
+        variables["INVARITH_PROJECT"] = str(project)
+        variables["INVARITH_DOTNET"] = str(dotnet)
+        out = io.StringIO()
+        code = bootstrap.main(variables, out=out)
+    assert code == 1, out.getvalue()
+    home = tmp_path / "runner" / "invarith"
+    csharp_tools = home / "csharp-tools"
+    for name, content in CSHARP_FILES.items():
+        assert (csharp_tools / name).read_text() == content
+    setup = json.loads((tmp_path / "record.json.setup").read_text())
+    assert setup["argv"] == [
+        "setup",
+        "--language",
+        "csharp",
+        "--in-place",
+        "--project",
+        str(project),
+        "--into",
+        str(home / "csharp-setup"),
+    ]
+    assert setup["path"] == f"{dotnet.parent}:{variables['INVARITH_JOB_PATH']}"
+    assert setup["token"] is False
+    check = json.loads((tmp_path / "record.json").read_text())
+    assert check["argv"][check["argv"].index("--dotnet") :] == [
+        "--dotnet",
+        str(dotnet),
+        "--csharp-tools",
+        str(csharp_tools),
+        "--csharp-build",
+        str(home / "csharp-setup" / "csharp" / "build.json"),
         "--minutes",
         "15",
     ]

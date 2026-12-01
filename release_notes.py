@@ -54,6 +54,7 @@ def notes(directory: Path | None = None) -> str:
         named["packages"]
         | named.get("typescript_runtime", {})
         | named.get("java_runtime", {})
+        | named.get("csharp_tools", {})
     )
     lines = [
         f"invarith/action v{at} runs invarith {at}: it downloads invarith's "
@@ -73,6 +74,14 @@ def notes(directory: Path | None = None) -> str:
             "shaded into it, and the Maven extension's holds none, since the Maven "
             "running the build provides its API. invarith's own release notes give "
             "Byte Buddy's version.",
+        ]
+    if named.get("csharp_tools"):
+        lines += [
+            "",
+            "The C# tools' archive holds the C# runtime's assembly, with Lib.Harmony's "
+            "beside it, and the C# tools' program, with Mono.Cecil and Roslyn. "
+            "invarith's own release notes list each file in it, with its SHA-256, and "
+            "give those packages' versions.",
         ]
     for title, name in (
         ("Pinned for the CLI and the verifier", "cli.txt"),

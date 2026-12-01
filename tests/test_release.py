@@ -96,6 +96,19 @@ def with_java(release: Path) -> Path:
     return release
 
 
+def with_csharp(release: Path) -> Path:
+    """The release, holding the C# tools' archive, and C#'s markers, patterns of a
+    file's name among them, beside the others'."""
+    named = json.loads((release / "invarith.json").read_text())
+    named["csharp_tools"] = {"invarith-csharp-tools-0.6.0.tar.gz": "6" * 64}
+    named["markers"] = {
+        **named.get("markers", {}),
+        "csharp": ["*.csproj", "*.sln", "*.slnx", "global.json"],
+    }
+    (release / "invarith.json").write_text(json.dumps(named))
+    return release
+
+
 def check_release(directory: Path) -> None:
     """The bootstrapper reads the release, every pinned package has a version and a
     hash, or an npm registry URL and an integrity, and none is an invarith package;
@@ -158,6 +171,16 @@ def test_a_release_with_the_java_tools(release: Path) -> None:
         "invarith-maven-extension-0.6.0.jar": "5" * 64,
     }
     assert named.markers == {"java": ("pom.xml",), "typescript": ("package.json",)}
+
+
+def test_a_release_with_the_csharp_tools(release: Path) -> None:
+    """The bootstrapper reads the C# tools' archive and C#'s markers, if the release
+    holds them."""
+    directory = with_csharp(with_java(with_typescript(release)))
+    check_release(directory)
+    named = bootstrap.read_release(directory)
+    assert named.csharp == ("invarith-csharp-tools-0.6.0.tar.gz", "6" * 64)
+    assert named.markers["csharp"] == ("*.csproj", "*.sln", "*.slnx", "global.json")
 
 
 @pytest.mark.parametrize(
@@ -255,6 +278,15 @@ def test_the_notes_with_the_java_tools(release: Path) -> None:
     assert f"| `invarith-maven-extension-0.6.0.jar` | `{'5' * 64}` |" in written
     assert f"| `invarith-runtime-0.6.0.jar` | `{'4' * 64}` |" in written
     assert "holds its one third-party dependency, Byte Buddy, shaded" in written
+
+
+def test_the_notes_with_the_csharp_tools(release: Path) -> None:
+    """The C# tools' archive is among invarith's packages, and the notes say what it
+    holds; a release without it says nothing of it."""
+    assert "C# tools' archive" not in notes(with_java(with_typescript(release)))
+    written = notes(with_csharp(release))
+    assert f"| `invarith-csharp-tools-0.6.0.tar.gz` | `{'6' * 64}` |" in written
+    assert "The C# tools' archive holds the C# runtime's assembly" in written
 
 
 def test_the_command(
