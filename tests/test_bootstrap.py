@@ -1695,7 +1695,7 @@ def test_skip_languages_leaves_java_out(
     code, said = bootstrapped(variables, network, commands)
     assert code == 0, said
     assert said.startswith(
-        "::notice title=invarith::The project has Java files, but the "
+        "::notice title=invarith::The project has a Java build, but the "
         "skip-languages input leaves Java out, so invarith checks it without its "
         "Java runtime, and can't check a claim bound in Java.\n"
     )
@@ -2181,7 +2181,7 @@ def test_skip_languages_leaves_csharp_out(tmp_path: Path, given: Release) -> Non
     code, said = bootstrapped(variables, network, commands)
     assert code == 0, said
     assert said.startswith(
-        "::notice title=invarith::The project has C# files, but the skip-languages "
+        "::notice title=invarith::The project has a C# project, but the skip-languages "
         "input leaves C# out, so invarith checks it without its C# runtime, and "
         "can't check a claim bound in C#.\n"
     )
@@ -2573,7 +2573,8 @@ def test_skip_languages_leaves_go_out(tmp_path: Path, given: Release) -> None:
     code, said = bootstrapped(variables, network, commands)
     assert code == 0, said
     assert said.startswith(
-        "::notice title=invarith::The project has Go files, but the skip-languages "
+        "::notice title=invarith::The project has a Go module or workspace, but the "
+        "skip-languages "
         "input leaves Go out, so invarith checks it without its Go runtime, and "
         "can't check a claim bound in Go.\n"
     )
@@ -2807,7 +2808,7 @@ def test_a_pinned_npm_package_with_another_integrity_isn_t_installed(
 
 @pytest.mark.parametrize(
     ("language", "build"),
-    [("java", "gradle"), ("kotlin", "gradle"), ("kotlin", "maven")],
+    [("java", "gradle"), ("kotlin", "maven")],
 )
 def test_the_java_tools_installed_and_checked(
     tmp_path: Path, given: Release, language: str, build: str
@@ -2815,9 +2816,10 @@ def test_the_java_tools_installed_and_checked(
     """For a small Java project, the jars downloaded from the stand-in for the Run API
     and checked, installed beside the project's environment, then the CLI's setup run
     in place, without the job's means of asking for OIDC tokens, and the check run
-    with the classpath it recorded. So for a small Kotlin project, built with Gradle
-    or with Maven, whose Kotlin the Java tools read. Which build a Java project has
-    changes none of it, as test_a_java_project shows."""
+    with the classpath it recorded. So for a small Kotlin project, whose Kotlin the
+    Java tools read, built with Maven where the Java one is built with Gradle. Which
+    language and build the project has changes none of it, as test_a_java_project
+    shows for each."""
     given = with_java(given, tmp_path)
     made = kotlin_project if language == "kotlin" else java_project
     with served_release(given) as address:

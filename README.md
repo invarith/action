@@ -52,7 +52,7 @@ A TypeScript or JavaScript project, one with a `package.json` in the project's d
       - uses: invarith/action@v0.11.0
 ```
 
-A Java project, one with a Gradle or Maven build file in the project's directory, sets up its JDK and builds the project before the invarith step, in the same job, with an action release from v0.9.0 on, the first that holds invarith's Java tools. A Kotlin project on the JVM, built with Gradle or Maven, is set up the same way, with an action release from v0.12.0 on, the first whose invarith reads Kotlin: invarith reads its Kotlin with the Java tools, and checks its claims in Java harnesses (invarith/backend's decision D106). Its Gradle or Maven build file makes it a Java project to the action, so `skip-languages: java` leaves its Java tools out too:
+A Java project, one with a Gradle or Maven build file in the project's directory, sets up its JDK and builds the project before the invarith step, in the same job, with an action release from v0.9.0 on, the first that holds invarith's Java tools:
 
 ```yaml
     steps:
@@ -69,6 +69,8 @@ A Java project, one with a Gradle or Maven build file in the project's directory
 ```
 
 A Maven project builds with `./mvnw --batch-mode verify`, or `mvn`, with `cache: maven`.
+
+A Kotlin project on the JVM, built with Gradle or Maven, is set up the same way, but with `invarith/action@v0.12.0` or later, the first release whose invarith reads Kotlin. invarith reads its Kotlin with the Java tools, and checks its claims in Java harnesses (invarith/backend's decision D106). Its Gradle or Maven build file makes it a Java project to the action, so the `java` input names its JDK, and `skip-languages: java` leaves its Java tools out.
 
 A C# project, one with a project file, a solution or a `global.json` in the project's directory, sets up .NET and restores and builds the project before the invarith step, in the same job, with an action release from v0.12.0 on, the first that holds invarith's C# tools:
 
@@ -118,7 +120,7 @@ A Go project, one with a `go.mod` or a `go.work` in the project's directory, set
 | `java` | the `java` on the PATH | For a Java project, one with a Gradle or Maven build file, the project's JDK's `java`, with a `javac` beside it: a name on the PATH, or a path. If the workflow sets it, even to `java`, it must be a JDK's |
 | `dotnet` | the `dotnet` on the PATH | For a C# project, one with a project file, a solution or a `global.json`, the project's `dotnet`: a name on the PATH, or a path. If the workflow sets it, even to `dotnet`, it must be found |
 | `go` | the `go` on the PATH | For a Go project, one with a `go.mod` or a `go.work`, the project's `go`: a name on the PATH, or a path. If the workflow sets it, even to `go`, it must be found |
-| `skip-languages` | none | The languages whose runtimes the action leaves out, though the project has their files, such as a Gradle build for another part of the repository: `java`, `typescript`, `csharp` or `go`, separated by spaces or commas. A claim bound in a language left out isn't checked |
+| `skip-languages` | none | The languages whose runtimes the action leaves out, though the project has their files, such as a Gradle build for another part of the repository: `java`, `typescript`, `csharp` or `go`, separated by spaces or commas. A Kotlin project's is `java`. A claim bound in a language left out isn't checked |
 | `project` | `.` | The project's directory, holding `INVARITH.md` |
 | `minutes` | `15` | The check's time, in minutes, which also limits a Java, C# or Go project's in-place build, before the check |
 | `server` | invarith's | The invarith server's address |
@@ -181,7 +183,7 @@ uv run pyright
 uv run pytest
 ```
 
-The tests stand in for GitHub's token service and invarith's server. Nine of them install small packages built in the test, for real: wheels with uv; for a TypeScript project, npm packages with the npm beside the `node` on the PATH, which they skip without one; for a small Java project, and a small Kotlin project built with Gradle and with Maven, the Java tools' jars; and for a small C# project and a small Go module, the C# and the Go tools' archives, unpacked; the last three with a stand-in CLI whose setup and check record how they were run, so no project is built. CI runs them on the Node.js release invarith's TypeScript image holds.
+The tests stand in for GitHub's token service and invarith's server. Eight of them install small packages built in the test, for real: wheels with uv; for a TypeScript project, npm packages with the npm beside the `node` on the PATH, which they skip without one; for a small Java project and a small Kotlin one, the Java tools' jars; and for a small C# project and a small Go module, the C# and the Go tools' archives, unpacked; the Java, C# and Go ones with a stand-in CLI whose setup and check record how they were run, so no project is built. CI runs them on the Node.js release invarith's TypeScript image holds.
 
 ### Rules and updates
 
