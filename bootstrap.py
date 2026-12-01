@@ -71,7 +71,8 @@ uv runs it on a Python it provides, with Python's standard library only. In orde
      directory of its own, which `invarith check --go-tools` names. Then `invarith
      setup --language go --in-place` downloads and builds the modules that hold the
      project, with the job's network, and records them, on the job's PATH with the
-     project's `go`'s directory first, as the other builds run, and for at most the
+     project's `go` first, through a directory holding only a link to it, as the
+     other builds run, and for at most the
      `minutes` input's time; one that fails, or runs past it, leaves each claim
      bound in Go unknown, with a warning.
 
@@ -188,7 +189,7 @@ TOOLCHAINS = {
         "the dotnet input to the project's dotnet",
     ),
     "go": Toolchain(
-        "a Go module",
+        "a Go module or workspace",
         "Go",
         "actions/setup-go",
         "the go input to the project's go",
@@ -446,13 +447,14 @@ def bootstrap(
         )
         if built is not None:
             command += ["--csharp-build", str(built)]
-    if go is not None:
+    go_bin = None if go is None else go_directory(home, go)
+    if go_bin is not None:
         go_tools = install_go(release, downloaded, home)
         modules = go_modules(
             cli,
             inputs.project,
             home,
-            go,
+            go_bin,
             go_tools,
             inputs.minutes,
             environment,
@@ -466,10 +468,10 @@ def bootstrap(
     print(f"invarith {release.version} is installed; checking.", file=out)
     job = dict(environment)
     job["PATH"] = _job_path(environment)
-    if go is not None:
+    if go_bin is not None:
         # A Go harness is built with the `go` first on the PATH, which must be the one
         # the setup built the project, and the standard library's overlays, with.
-        job["PATH"] = os.pathsep.join([os.path.dirname(go), job["PATH"]])
+        job["PATH"] = os.pathsep.join([str(go_bin), job["PATH"]])
     return execute(command, job)
 
 
@@ -1367,11 +1369,25 @@ def install_go(release: Release, downloaded: Mapping[str, Path], home: Path) -> 
     return tools
 
 
+def go_directory(home: Path, go: str) -> Path:
+    """A directory holding only a link to the project's `go`, as `go`, which the Go
+    setup's PATH, and the check's, start with. The `go`'s own directory might hold
+    other tools, such as `/usr/bin` does, which would come first too. Go finds its
+    GOROOT from where the link leads."""
+    directory = home / "go-bin"
+    directory.mkdir(parents=True, exist_ok=True)
+    link = directory / "go"
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(go)
+    return directory
+
+
 def go_modules(
     cli: str,
     project: Path,
     home: Path,
-    go: str,
+    go_bin: Path,
     tools: Path,
     minutes: str,
     environment: Mapping[str, str],
@@ -1382,8 +1398,9 @@ def go_modules(
     --in-place` downloads and builds where the project is, with the job's network,
     and records, and this gives where, or None if the build failed. The build
     compiles the project's packages, cgo's C code among them, so it runs as Java's
-    and C#'s builds do, on the job's PATH, with the project's `go`'s directory first,
-    without the job's means of asking for OIDC tokens. A build that fails, or is
+    and C#'s builds do, on the job's PATH, with the project's `go` first, through
+    `go_bin`, a directory holding only a link to it, without the job's means of
+    asking for OIDC tokens. A build that fails, or is
     still running after `minutes`, doesn't stop the step, since a project's `go.mod`
     needn't mean its claims are bound in Go: the check goes on without the record,
     each claim bound in Go unknown, and a warning says why."""
@@ -1401,7 +1418,7 @@ def go_modules(
         "--go-tools",
         str(tools),
     ]
-    path = os.pathsep.join([os.path.dirname(go), _job_path(environment)])
+    path = os.pathsep.join([str(go_bin), _job_path(environment)])
     code = _set_up_in_place(command, path, minutes, environment, execute)
     if code == TIMED_OUT:
         print(

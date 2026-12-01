@@ -2309,9 +2309,14 @@ def test_a_go_project(tmp_path: Path, given: Release, kind: str) -> None:
         "--go-tools",
         str(go_tools),
     ]
+    # The go comes first through a directory holding only a link to it, so nothing
+    # else in its own directory comes first too.
+    go_bin = home / "go-bin"
+    assert [p.name for p in go_bin.iterdir()] == ["go"]
+    assert (go_bin / "go").readlink() == tmp_path / "job-bin" / "go"
     job_path = str(tmp_path / "job-bin")
     assert setup_environment is not None
-    assert setup_environment["PATH"] == f"{job_path}:{job_path}"
+    assert setup_environment["PATH"] == f"{go_bin}:{job_path}"
     assert "ACTIONS_ID_TOKEN_REQUEST_URL" not in setup_environment
     assert "ACTIONS_ID_TOKEN_REQUEST_TOKEN" not in setup_environment
     assert setup_environment["GITHUB_EVENT_NAME"] == "push"  # the job's, otherwise
@@ -2336,7 +2341,7 @@ def test_a_go_project(tmp_path: Path, given: Release, kind: str) -> None:
         "15",
     ]
     assert check_environment is not None
-    assert check_environment["PATH"] == f"{job_path}:{job_path}"
+    assert check_environment["PATH"] == f"{go_bin}:{job_path}"
 
 
 def test_a_project_without_a_go_module(tmp_path: Path, given: Release) -> None:
@@ -2406,8 +2411,8 @@ def test_a_release_s_go_markers_that_can_t_be_used(
 
 
 def test_a_go_project_s_go_input(tmp_path: Path, given: Release) -> None:
-    """The go input names the project's go, by a path, whose directory comes first on
-    the build's PATH and on the check's, so both build with it."""
+    """The go input names the project's go, by a path, which comes first on the
+    build's PATH and on the check's, through a link, so both build with it."""
     given = with_go(given, tmp_path)
     go = job_bin(tmp_path / "go-1.26", "go") / "go"
     variables = go_job(tmp_path, given, INVARITH_GO=str(go))
@@ -2417,8 +2422,10 @@ def test_a_go_project_s_go_input(tmp_path: Path, given: Release) -> None:
     (_, setup_environment), (_, check_environment) = commands.run[-2:]
     assert setup_environment is not None
     assert check_environment is not None
-    assert setup_environment["PATH"].split(":")[0] == str(go.parent)
-    assert check_environment["PATH"].split(":")[0] == str(go.parent)
+    go_bin = tmp_path / "runner" / "invarith" / "go-bin"
+    assert (go_bin / "go").readlink() == go
+    assert setup_environment["PATH"].split(":")[0] == str(go_bin)
+    assert check_environment["PATH"].split(":")[0] == str(go_bin)
 
 
 def test_a_go_project_without_go(tmp_path: Path, given: Release) -> None:
@@ -2433,7 +2440,8 @@ def test_a_go_project_without_go(tmp_path: Path, given: Release) -> None:
     code, said = bootstrapped(variables, network, commands)
     assert code == 0, said
     assert said.startswith(
-        "::warning title=invarith::The project has a Go module, but go wasn't found, "
+        "::warning title=invarith::The project has a Go module or workspace, but go "
+        "wasn't found, "
         "so invarith checks it without its Go tools, and each claim bound in Go is "
         "unknown. To check one, set up Go before the invarith step, such as with "
         "actions/setup-go, or set the go input to the project's go."
@@ -2457,7 +2465,8 @@ def test_a_go_project_without_go_or_python(tmp_path: Path, given: Release) -> No
     code, said = bootstrapped(variables, network, Commands())
     assert code == 2
     assert (
-        "The project has a Go module, but go wasn't found, and no python was found "
+        "The project has a Go module or workspace, but go wasn't found, and no python "
+        "was found "
         "either, so invarith has nothing to check it on. Set up Go before the "
         "invarith step, such as with actions/setup-go, or set the go input to the "
         "project's go." in said
@@ -2881,7 +2890,8 @@ def test_the_go_tools_installed_and_checked(tmp_path: Path, given: Release) -> N
         "--go-tools",
         str(go_tools),
     ]
-    assert setup["path"] == f"{go.parent}:{variables['INVARITH_JOB_PATH']}"
+    go_bin = home / "go-bin"
+    assert setup["path"] == f"{go_bin}:{variables['INVARITH_JOB_PATH']}"
     assert setup["token"] is False
     check = json.loads((tmp_path / "record.json").read_text())
     assert check["argv"][check["argv"].index("--go-tools") :] == [
@@ -2892,7 +2902,7 @@ def test_the_go_tools_installed_and_checked(tmp_path: Path, given: Release) -> N
         "--minutes",
         "15",
     ]
-    assert check["path"] == f"{go.parent}:{variables['INVARITH_JOB_PATH']}"
+    assert check["path"] == f"{go_bin}:{variables['INVARITH_JOB_PATH']}"
     assert check["token"] is True  # the check starts the run with it
 
 
