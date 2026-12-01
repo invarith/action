@@ -277,7 +277,7 @@ def test_the_notes_with_the_java_tools(release: Path) -> None:
     written = notes(with_java(with_typescript(release)))
     assert f"| `invarith-maven-extension-0.6.0.jar` | `{'5' * 64}` |" in written
     assert f"| `invarith-runtime-0.6.0.jar` | `{'4' * 64}` |" in written
-    assert "holds its one third-party dependency, Byte Buddy, shaded" in written
+    assert "holds its one third-party dependency, ASM, shaded into it" in written
 
 
 def test_the_notes_with_the_csharp_tools(release: Path) -> None:

@@ -2046,6 +2046,51 @@ def test_a_csharp_project_needs_no_python(tmp_path: Path, given: Release) -> Non
     assert "--csharp-tools" in check
 
 
+def test_a_csharp_project_without_dotnet_and_a_python_too_old(
+    tmp_path: Path, given: Release
+) -> None:
+    """With no dotnet, and a Python the runtime can't be installed for, there's
+    nothing to check the project on, so the step stops, saying so in C#'s terms."""
+    given = with_csharp(given, tmp_path)
+    empty = job_bin(tmp_path / "no-dotnet", "python")
+    variables = csharp_job(
+        tmp_path, given, INVARITH_JOB_PATH=str(empty), INVARITH_PYTHON="python"
+    )
+    code, said = bootstrapped(
+        variables, Network(given), Commands(exits={"--target": 1})
+    )
+    assert code == 2
+    assert (
+        "The project has a C# project, but dotnet wasn't found, and invarith's Python "
+        f"runtime couldn't be installed for {empty / 'python'} either, its message "
+        "above, so invarith has nothing to check it on. Set up .NET before the "
+        "invarith step, such as with actions/setup-dotnet, or set the dotnet input to "
+        "the project's dotnet." in said
+    )
+
+
+def test_a_project_without_a_jdk_dotnet_or_python(
+    tmp_path: Path, given: Release
+) -> None:
+    """With a Java build and a C# project, and neither toolchain nor an interpreter,
+    the step stops naming both toolchains, so one run says all the project lacks."""
+    given = with_csharp(with_java(given, tmp_path), tmp_path)
+    empty = job_bin(tmp_path / "empty")
+    variables = csharp_job(
+        tmp_path, given, INVARITH_JOB_PATH=str(empty), INVARITH_PYTHON="python"
+    )
+    (tmp_path / "shop" / "pom.xml").write_text("<project />\n")
+    code, said = bootstrapped(variables, Network(given), Commands())
+    assert code == 2
+    assert (
+        "The project has a Java build and a C# project, but java wasn't found and "
+        "dotnet wasn't found, and no python was found either, so invarith has nothing "
+        "to check it on. Set up a JDK and .NET before the invarith step, such as with "
+        "actions/setup-java and actions/setup-dotnet, or set the java input to the "
+        "project's JDK's java and the dotnet input to the project's dotnet." in said
+    )
+
+
 def test_a_csharp_build_that_fails(tmp_path: Path, given: Release) -> None:
     """The step goes on without the build's record, since the project's files needn't
     mean its claims are bound in C#: the check is given the C# tools, so each claim

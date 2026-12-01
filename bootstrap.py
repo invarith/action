@@ -95,7 +95,7 @@ import tarfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn, Protocol, TextIO, cast
@@ -345,16 +345,15 @@ def bootstrap(
     install(uv, release, downloaded, home, execute)
     tools = None
     if python is not None:
-        # A TypeScript or Java project needs no Python, so an interpreter left at the
-        # default that can't take the runtime, such as one too old, isn't fatal.
+        # A project that needs another language's runtime needs no Python, so an
+        # interpreter left at the default that can't take the runtime, such as one
+        # too old, isn't fatal.
         optional = bool(languages) and inputs.python_given == DEFAULT_PYTHON
         tools = install_python(uv, release, downloaded, home, python, execute)
         if tools is None and without and not optional:
-            language, why = next(iter(without.items()))
             raise Stop(
                 _nothing_to_check(
-                    language,
-                    why,
+                    without,
                     f"invarith's Python runtime couldn't be installed for {python} "
                     "either, its message above",
                 )
@@ -722,8 +721,7 @@ def project_python(
         )
         return None
     if without and inputs.python_given == DEFAULT_PYTHON:
-        language, why = next(iter(without.items()))
-        raise Stop(_nothing_to_check(language, why, "no python was found either"))
+        raise Stop(_nothing_to_check(without, "no python was found either"))
     raise Stop(
         f"The project's interpreter, {inputs.python_given}, wasn't found. Set the "
         "python input to the interpreter the project's dependencies are installed "
@@ -832,15 +830,23 @@ def toolchain_warning(language: str, problem: str) -> str:
     )
 
 
-def _nothing_to_check(language: str, problem: str, nor: str) -> str:
-    """Why the step stops for a project whose toolchain for `language` wasn't found,
-    `problem` saying why, with no Python runtime either, `nor` saying why."""
-    needed = TOOLCHAINS[language]
+def _nothing_to_check(without: Mapping[str, str], nor: str) -> str:
+    """Why the step stops for a project none of whose languages' toolchains were
+    found, `without` saying why for each, with no Python runtime either, `nor`
+    saying why. It names each, so one run says all the project lacks."""
+    needed = [TOOLCHAINS[language] for language in without]
     return (
-        f"The project has {needed.build}, but {problem}, and {nor}, so invarith has "
-        f"nothing to check it on. Set up {needed.toolchain} before the invarith step, "
-        f"such as with {needed.setup}, or set {needed.named}."
+        f"The project has {_both(n.build for n in needed)}, but "
+        f"{_both(without.values())}, and {nor}, so invarith has nothing to check it "
+        f"on. Set up {_both(n.toolchain for n in needed)} before the invarith step, "
+        f"such as with {_both(n.setup for n in needed)}, or set "
+        f"{_both(n.named for n in needed)}."
     )
+
+
+def _both(parts: Iterable[str]) -> str:
+    """Each of `parts`, joined with "and"."""
+    return " and ".join(parts)
 
 
 def _runs(path: Path) -> bool:

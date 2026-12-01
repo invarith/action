@@ -70,10 +70,10 @@ def notes(directory: Path | None = None) -> str:
     if named.get("java_runtime"):
         lines += [
             "",
-            "The Java runtime's jar holds its one third-party dependency, Byte Buddy, "
-            "shaded into it, and the Maven extension's holds none, since the Maven "
-            "running the build provides its API. invarith's own release notes give "
-            "Byte Buddy's version.",
+            "The Java runtime's jar holds its one third-party dependency, ASM, shaded "
+            "into it, at the version invarith's build pins, and the Maven extension's "
+            "holds none, since the Maven running the build provides its API "
+            "(invarith/backend's decision D102).",
         ]
     if named.get("csharp_tools"):
         lines += [
