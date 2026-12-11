@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -684,28 +685,111 @@ def test_the_server_refuses(tmp_path: Path, given: Release) -> None:
     )
 
 
+REQUEST = "a" * 32
+
+
 @pytest.mark.parametrize(
-    ("given_id", "shown"),
-    [("a" * 32, f" (request ID {'a' * 32})"), ("proxy-123", ""), (None, "")],
+    ("body", "headers", "shown"),
+    [
+        (
+            {"message": "Something broke.", "request_id": REQUEST},
+            {},
+            f": Something broke. (request ID {REQUEST})",
+        ),
+        (
+            {"message": "Something broke."},
+            {"x-request-id": REQUEST},
+            f": Something broke. (request ID {REQUEST})",
+        ),
+        ({"request_id": REQUEST}, {}, f" (request ID {REQUEST})"),
+        (
+            {"message": "Something broke.", "request_id": "proxy-123"},
+            {},
+            ": Something broke.",
+        ),
+        (
+            {"message": "Something broke.", "request_id": "a" * 33},
+            {},
+            ": Something broke.",
+        ),
+        (
+            {"message": "Something broke.", "request_id": REQUEST + "\n"},
+            {},
+            ": Something broke.",
+        ),
+        (
+            {"message": "Something broke.", "request_id": "A" * 32},
+            {},
+            ": Something broke.",
+        ),
+        (
+            {"message": "Something broke.", "request_id": "g" * 32},
+            {},
+            ": Something broke.",
+        ),
+    ],
+    ids=[
+        "the body's",
+        "the header's",
+        "with no message",
+        "not the server's",
+        "too long",
+        "with a line break",
+        "uppercase",
+        "not hexadecimal",
+    ],
 )
 def test_the_server_s_refusal_names_its_request(
-    tmp_path: Path, given: Release, given_id: str | None, shown: str
+    tmp_path: Path,
+    given: Release,
+    body: dict[str, object],
+    headers: dict[str, str],
+    shown: str,
 ) -> None:
     """The request's ID, which matches its entries in the server's logs, follows the
-    message, where it's one the server made, so the person can quote it."""
+    message, from the answer's header or else its body, where it's in the server's
+    form, so the person can quote it."""
     network = Network(given)
-    refusal: dict[str, object] = {"error": "internal", "message": "Something broke."}
-    if given_id is not None:
-        refusal["request_id"] = given_id
     network.answers[f"{SERVER}/v1/releases/{VERSION}"] = Answer(
-        500, json.dumps(refusal).encode()
+        500, json.dumps({"error": "internal", **body}).encode(), headers
     )
     code, said = bootstrapped(environment(tmp_path, given), network, Commands())
     assert code == 2
     assert said == (
-        "::error title=invarith::invarith's server answered 500 for release 0.6.0: "
-        f"Something broke.{shown}\n"
+        f"::error title=invarith::invarith's server answered 500 for release 0.6.0"
+        f"{shown}\n"
     )
+
+
+@pytest.mark.parametrize("files", [None, 5, "x"])
+def test_an_answer_that_lists_no_files(
+    tmp_path: Path, given: Release, files: object
+) -> None:
+    """A release's answer whose files aren't a list stops the step, saying so, with
+    the request's ID, rather than end it in a traceback."""
+    network = Network(given)
+    network.answers[f"{SERVER}/v1/releases/{VERSION}"] = Answer(
+        200, json.dumps({"files": files}).encode(), {"x-request-id": REQUEST}
+    )
+    code, said = bootstrapped(environment(tmp_path, given), network, Commands())
+    assert code == 2
+    assert said == (
+        "::error title=invarith::invarith's server listed no files for release "
+        f"0.6.0. (request ID {REQUEST})\n"
+    )
+
+
+def test_a_package_not_offered_names_the_request(
+    tmp_path: Path, given: Release
+) -> None:
+    """After a 200, whose body has no request ID, the header's names the request."""
+    network = Network(given)
+    network.answers[f"{SERVER}/v1/releases/{VERSION}"] = Answer(
+        200, json.dumps({"files": []}).encode(), {"x-request-id": REQUEST}
+    )
+    code, said = bootstrapped(environment(tmp_path, given), network, Commands())
+    assert code == 2
+    assert re.search(rf"doesn't offer \S+\. \(request ID {REQUEST}\)\n\Z", said)
 
 
 def test_a_package_the_server_doesn_t_offer(tmp_path: Path, given: Release) -> None:
