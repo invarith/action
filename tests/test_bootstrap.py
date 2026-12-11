@@ -13,16 +13,20 @@ stands in for invarith's, recording how its setup and its check were run, so no 
 C# or Go project is built."""
 
 import base64
+import gc
 import hashlib
 import io
 import json
 import os
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tarfile
 import threading
 import time
+import warnings
 import zipfile
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -2603,9 +2607,9 @@ def test_a_go_tools_archive_that_can_t_be_unpacked(
 
 
 class Unreadable(BaseHTTPRequestHandler):
-    """Answers the client can't read, as the path asks: a body, or an error status's
-    body, that closes the connection short of its Content-Length, or a status line
-    that isn't HTTP."""
+    """Answers the client can't read in full, as the path asks: a body, or an error
+    status's body, that closes the connection short of its Content-Length, or one
+    that resets it there, or a status line that isn't HTTP."""
 
     def do_GET(self) -> None:
         if self.path == "/not-http":
@@ -2615,6 +2619,11 @@ class Unreadable(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "100")
         self.end_headers()
         self.wfile.write(b"0123456789")
+        if self.path == "/reset":
+            # Closing with a zero linger sends a reset, not the end of the stream.
+            linger = struct.pack("ii", 1, 0)
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+            self.connection.close()
 
     def log_message(self, format: str, *args: Any) -> None:
         pass
@@ -2622,18 +2631,50 @@ class Unreadable(BaseHTTPRequestHandler):
 
 @pytest.mark.parametrize(
     "path",
-    ["/cut-short", "/error-cut-short", "/not-http"],
-    ids=["a body cut short", "an error's body cut short", "not HTTP"],
+    ["/cut-short", "/reset", "/not-http"],
+    ids=["a body cut short", "a body reset", "not HTTP"],
 )
 def test_an_answer_that_can_t_be_read_stops_the_step(path: str) -> None:
     """As a server that can't be reached does, so the step exits with 2 and says why,
     rather than with 1, a failed claim's code, and a traceback. http.client raises
-    these as its own exceptions, which aren't OSErrors."""
+    the first and the last as its own exceptions, which aren't OSErrors, and the
+    server was reached for each."""
     with (
         serving(Unreadable) as address,
         pytest.raises(bootstrap.Stop, match=r"127\.0\.0\.1's answer couldn't be read"),
     ):
         bootstrap.fetch(f"{address}{path}", {})
+
+
+def test_an_error_status_whose_body_can_t_be_read() -> None:
+    """Its status is given, with no body, so the caller says what the status means;
+    and the answer is closed, not left to the garbage collector."""
+    with (
+        serving(Unreadable) as address,
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always", ResourceWarning)
+        answer = bootstrap.fetch(f"{address}/error-cut-short", {})
+        gc.collect()
+    assert answer == bootstrap.Answer(503, b"")
+    assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "files/runtime.whl?X-Goog-Signature=secret",
+        "https://a..b/runtime.whl?X-Goog-Signature=secret",
+        "https://invarith.example:port/runtime.whl?X-Goog-Signature=secret",
+    ],
+    ids=["no scheme", "a host IDNA can't encode", "a port that isn't a number"],
+)
+def test_an_address_that_isn_t_valid_stops_the_step(url: str) -> None:
+    """Without asking anyone, and naming only the host, since the address can be a
+    signed download link, which is never printed."""
+    with pytest.raises(bootstrap.Stop, match="address isn't valid") as stopped:
+        bootstrap.fetch(url, {})
+    assert "secret" not in str(stopped.value)
 
 
 # For real: uv, and a stand-in for the Run API on this machine
@@ -2689,6 +2730,7 @@ def serving(handler: type[BaseHTTPRequestHandler]) -> Generator[str]:
         yield f"http://127.0.0.1:{server.server_address[1]}"
     finally:
         server.shutdown()
+        server.server_close()
 
 
 @contextmanager
