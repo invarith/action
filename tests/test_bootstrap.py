@@ -2599,6 +2599,43 @@ def test_a_go_tools_archive_that_can_t_be_unpacked(
     assert f"{GO_TOOLS} holds harness.go.link, which isn't a file" in said
 
 
+# Answers that can't be read, over HTTP on this machine
+
+
+class Unreadable(BaseHTTPRequestHandler):
+    """Answers the client can't read, as the path asks: a body, or an error status's
+    body, that closes the connection short of its Content-Length, or a status line
+    that isn't HTTP."""
+
+    def do_GET(self) -> None:
+        if self.path == "/not-http":
+            self.wfile.write(b"NOT HTTP\r\n\r\n")
+            return
+        self.send_response(503 if self.path == "/error-cut-short" else 200)
+        self.send_header("Content-Length", "100")
+        self.end_headers()
+        self.wfile.write(b"0123456789")
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/cut-short", "/error-cut-short", "/not-http"],
+    ids=["a body cut short", "an error's body cut short", "not HTTP"],
+)
+def test_an_answer_that_can_t_be_read_stops_the_step(path: str) -> None:
+    """As a server that can't be reached does, so the step exits with 2 and says why,
+    rather than with 1, a failed claim's code, and a traceback. http.client raises
+    these as its own exceptions, which aren't OSErrors."""
+    with (
+        serving(Unreadable) as address,
+        pytest.raises(bootstrap.Stop, match=r"127\.0\.0\.1's answer couldn't be read"),
+    ):
+        bootstrap.fetch(f"{address}{path}", {})
+
+
 # For real: uv, and a stand-in for the Run API on this machine
 
 
@@ -2643,10 +2680,8 @@ class Served(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def served_release(given: Release) -> Generator[str]:
-    """The stand-in for GitHub's token service and invarith's server, serving the
-    release, at the address it gives."""
-    handler = type("Handler", (Served,), {"release": given})
+def serving(handler: type[BaseHTTPRequestHandler]) -> Generator[str]:
+    """A server on this machine, answering with `handler`, at the address it gives."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -2654,6 +2689,14 @@ def served_release(given: Release) -> Generator[str]:
         yield f"http://127.0.0.1:{server.server_address[1]}"
     finally:
         server.shutdown()
+
+
+@contextmanager
+def served_release(given: Release) -> Generator[str]:
+    """The stand-in for GitHub's token service and invarith's server, serving the
+    release, at the address it gives."""
+    with serving(type("Handler", (Served,), {"release": given})) as address:
+        yield address
 
 
 @pytest.fixture

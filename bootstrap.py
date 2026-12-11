@@ -96,6 +96,7 @@ be had, with why.
 """
 
 import hashlib
+import http.client
 import json
 import os
 import shutil
@@ -291,14 +292,22 @@ class Inputs:
 
 
 def fetch(url: str, headers: Mapping[str, str]) -> Answer:
+    """The answer to a GET of `url`, an error status's included. One that can't be
+    had stops the step: the server can't be reached, or its answer is cut short or
+    isn't HTTP, which http.client raises as its own exceptions, not as OSError."""
     request = urllib.request.Request(url, headers=dict(headers))
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            return Answer(response.status, response.read())
-    except urllib.error.HTTPError as error:
-        return Answer(error.code, error.read())
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+                return Answer(response.status, response.read())
+        except urllib.error.HTTPError as error:
+            return Answer(error.code, error.read())
     except (urllib.error.URLError, OSError) as error:
         raise Stop(f"{_host(url)} couldn't be reached: {_reason(error)}") from None
+    except http.client.HTTPException as error:
+        raise Stop(
+            f"{_host(url)}'s answer couldn't be read: {type(error).__name__}"
+        ) from None
 
 
 def run(
