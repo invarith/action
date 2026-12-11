@@ -697,6 +697,72 @@ SHELL_TOOLS = {
 }
 
 
+# A stand-in for the uv bootstrap.sh unpacks: it records each command it's given, with
+# the job's bearer for OIDC tokens and the uv settings bootstrap.sh keeps from it, as
+# far as it has them, and finds its own Python, STAND_IN_PYTHON, where it's asked to.
+STAND_IN_UV = """#!/bin/sh
+printf '%s|%s|%s|%s|%s\\n' "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-unset}" \\
+  "${UV_PYTHON_PREFERENCE-unset}" "${UV_PYTHON_DOWNLOADS-unset}" \\
+  "${UV_PYTHON_CACHE_DIR-unset}" "$*" >> "$RUNNER_TEMP/uv"
+[ "$1 $2" = "python find" ] && echo "$RUNNER_TEMP/python3.15"
+exit 0
+"""
+# A stand-in for the Python it finds, which records what it runs, with the bearer and
+# the uv it's given, and writes the python input it's given.
+STAND_IN_PYTHON = """#!/bin/sh
+printf '%s|%s|%s\\n' "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-unset}" "${UV-unset}" "$*" \\
+  >> "$RUNNER_TEMP/ran"
+printf %s "${INVARITH_PYTHON-unset}" > "$RUNNER_TEMP/python"
+"""
+
+
+def stand_in_python(tmp_path: Path) -> None:
+    """STAND_IN_PYTHON, where STAND_IN_UV finds it."""
+    runner = tmp_path / "runner"
+    runner.mkdir(exist_ok=True)
+    (runner / "python3.15").write_text(STAND_IN_PYTHON)
+    (runner / "python3.15").chmod(0o755)
+
+
+def bootstrap_sh(
+    tmp_path: Path,
+    uv: str,
+    action: Path,
+    environment: Mapping[str, str],
+    cwd: Path | None = None,
+) -> Path:
+    """Run bootstrap.sh from `action`, with `environment` and its tools stood in for,
+    unpacking `uv`, a script or a copy of a real uv, and give the runner's temporary
+    directory."""
+    tools = tmp_path / "shell-tools"
+    tools.mkdir()
+    for name, script in SHELL_TOOLS.items():
+        (tools / name).write_text(f"#!/bin/sh\n{script}\n")
+        (tools / name).chmod(0o755)
+    unpacked = tmp_path / "archive" / "uv-x86_64-unknown-linux-gnu"
+    unpacked.mkdir(parents=True)
+    if Path(uv).is_file():
+        shutil.copy2(uv, unpacked / "uv")
+    else:
+        (unpacked / "uv").write_text(uv)
+        (unpacked / "uv").chmod(0o755)
+    runner = tmp_path / "runner"
+    runner.mkdir(exist_ok=True)
+    subprocess.run(
+        [cast(str, shutil.which("bash")), str(action / "bootstrap.sh")],
+        cwd=cwd or tmp_path,
+        env={
+            **environment,
+            "PATH": f"{tools}:{environment.get('PATH', '/usr/bin:/bin')}",
+            "RUNNER_TEMP": str(runner),
+            "GITHUB_ACTION_PATH": str(action),
+            "UNPACKED": str(unpacked),
+        },
+        check=True,
+    )
+    return runner
+
+
 @pytest.mark.parametrize(
     "python", ["python", ".venv/bin/python"], ids=["a name", "a path"]
 )
@@ -707,32 +773,15 @@ def test_bootstrap_sh_gives_the_python_input_as_the_workflow_gave_it(
     job's PATH itself, can tell the input left at its default from one the workflow
     set, as a project that needs another language's runtime needs no Python
     (invarith's D86)."""
-    tools = job_bin(tmp_path, "python")
-    for name, script in SHELL_TOOLS.items():
-        (tools / name).write_text(f"#!/bin/sh\n{script}\n")
-        (tools / name).chmod(0o755)
+    job = job_bin(tmp_path, "python")
     job_bin(tmp_path / ".venv", "python").rename(tmp_path / ".venv" / "bin")
-    # The uv it unpacks writes the python input it's given.
-    unpacked = tmp_path / "archive" / "uv-x86_64-unknown-linux-gnu"
-    unpacked.mkdir(parents=True)
-    (unpacked / "uv").write_text(
-        '#!/bin/sh\nprintf %s "${INVARITH_PYTHON-unset}" > "$RUNNER_TEMP/python"\n'
-    )
-    (unpacked / "uv").chmod(0o755)
-    runner = tmp_path / "runner"
-    runner.mkdir()
     action = Path(bootstrap.__file__).parent
-    subprocess.run(
-        [cast(str, shutil.which("bash")), str(action / "bootstrap.sh")],
-        cwd=tmp_path,
-        env={
-            "PATH": f"{tools}:/usr/bin:/bin",
-            "RUNNER_TEMP": str(runner),
-            "GITHUB_ACTION_PATH": str(action),
-            "UNPACKED": str(unpacked),
-            "INVARITH_PYTHON": python,
-        },
-        check=True,
+    stand_in_python(tmp_path)
+    runner = bootstrap_sh(
+        tmp_path,
+        STAND_IN_UV,
+        action,
+        {"PATH": f"{job}:/usr/bin:/bin", "INVARITH_PYTHON": python},
     )
     assert (runner / "python").read_text() == python
 
@@ -776,6 +825,42 @@ def test_bootstrap_sh_stops_with_2_where_it_can_t_write(
     assert done.returncode == 2
     assert "::error title=invarith::" in done.stdout
     assert said in done.stdout
+
+
+def test_bootstrap_sh_runs_bootstrap_py_on_the_python_uv_installs(
+    tmp_path: Path,
+) -> None:
+    """uv installs a Python 3.15 of its own, without writing it outside the step's
+    directory, finds it, skipping any virtual environment and any Python it didn't
+    install, and bootstrap.py runs on it, by its path, with `-I`. The install and the
+    find aren't given the job's means of asking for OIDC tokens, nor the job's uv
+    settings that would refuse `--managed-python`, stop the download or put it
+    elsewhere. Only bootstrap.py, which asks for the job's token, is given the
+    bearer, with the uv to install with."""
+    action = Path(bootstrap.__file__).parent
+    stand_in_python(tmp_path)
+    runner = bootstrap_sh(
+        tmp_path,
+        STAND_IN_UV,
+        action,
+        {
+            "ACTIONS_ID_TOKEN_REQUEST_URL": TOKEN_URL,
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": JOB_BEARER,
+            "UV_PYTHON_PREFERENCE": "only-system",
+            "UV_PYTHON_DOWNLOADS": "never",
+            "UV_PYTHON_CACHE_DIR": "/elsewhere",
+        },
+    )
+    assert (runner / "uv").read_text().splitlines() == [
+        "unset|unset|unset|unset|"
+        "python install --no-config --no-bin --no-progress 3.15",
+        "unset|unset|never|/elsewhere|"
+        "python find --no-config --no-project --system --managed-python 3.15",
+    ]
+    uv = runner / "invarith" / "uv-x86_64-unknown-linux-gnu" / "uv"
+    assert (runner / "ran").read_text().splitlines() == [
+        f"{JOB_BEARER}|{uv}|-I {action}/bootstrap.py"
+    ]
 
 
 # The token and the links
@@ -1036,12 +1121,16 @@ def test_no_token_or_link_is_printed(tmp_path: Path, given: Release) -> None:
 
 
 def test_what_it_installs_and_runs(tmp_path: Path, given: Release) -> None:
-    """The CLI's environment on the CLI's Python, its pinned packages with hashes,
-    invarith's wheels without dependencies; the runtime and its pinned packages for
-    the project's interpreter, in a directory of their own; then the check, on the
-    job's PATH."""
+    """The CLI's environment on the CLI's Python, which uv installs, its pinned
+    packages with hashes, invarith's wheels without dependencies; the runtime and its
+    pinned packages for the project's interpreter, in a directory of their own; then
+    the check, on the job's PATH. Only the check, which signs in with them, is given
+    the job's means of asking for OIDC tokens: uv runs the project's interpreter to
+    install the runtime for it, and with it whatever its site-packages run at
+    startup."""
     commands = Commands()
-    code, said = bootstrapped(environment(tmp_path, given), Network(given), commands)
+    variables = environment(tmp_path, given, UV_PYTHON_PREFERENCE="only-system")
+    code, said = bootstrapped(variables, Network(given), commands)
     assert code == 0
     assert said == "invarith 0.6.0 is installed; checking.\n"
     home = tmp_path / "runner" / "invarith"
@@ -1052,7 +1141,16 @@ def test_what_it_installs_and_runs(tmp_path: Path, given: Release) -> None:
     runtime = next(str(packages / n) for n in given.packages if "runtime" in n)
     tools = str(home / "tools")
     assert [command for command, _ in commands.run] == [
-        ["uv", "venv", "--no-config", "--clear", "--python", "3.15", str(home / "cli")],
+        [
+            "uv",
+            "venv",
+            "--no-config",
+            "--clear",
+            "--managed-python",
+            "--python",
+            "3.15",
+            str(home / "cli"),
+        ],
         [
             "uv",
             "pip",
@@ -1117,6 +1215,14 @@ def test_what_it_installs_and_runs(tmp_path: Path, given: Release) -> None:
     check_environment = commands.run[-1][1]
     assert check_environment is not None
     assert check_environment["PATH"] == "/job/bin:/usr/bin"
+    assert check_environment["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] == JOB_BEARER
+    for command, install_environment in commands.run[:-1]:
+        assert install_environment is not None, command
+        assert not set(bootstrap.TOKEN_VARIABLES) & set(install_environment), command
+    # uv refuses it beside the CLI's environment's `--managed-python`.
+    for command, cli_environment in commands.run[:3]:
+        assert cli_environment is not None, command
+        assert "UV_PYTHON_PREFERENCE" not in cli_environment, command
 
 
 def test_an_install_that_fails(tmp_path: Path, given: Release) -> None:
@@ -3076,6 +3182,19 @@ def test_a_missing_tool_skips_a_test_unless_ci_requires_it(
     assert raised.type is pytest.fail.Exception
 
 
+# The settings for reaching the network, which a real install passes on to uv.
+PASSED_ON = {
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+}
+
+
 def for_real(tmp_path: Path, given: Release, address: str) -> dict[str, str]:
     uv = shutil.which("uv")
     if uv is None:
@@ -3099,6 +3218,13 @@ def for_real(tmp_path: Path, given: Release, address: str) -> dict[str, str]:
         FAKE_RECORD=str(tmp_path / "record.json"),
         FAKE_EXIT="1",
         HOME=os.environ.get("HOME", str(tmp_path)),
+        # As a job's environment passes them on: where uv keeps its Pythons and its
+        # cache, and how it reaches the network.
+        **{
+            name: value
+            for name, value in os.environ.items()
+            if name.startswith("UV_") or name in PASSED_ON
+        },
     )
 
 
@@ -3275,6 +3401,104 @@ def test_a_real_install_runs_on_bootstrap_sh_s_uv_where_ci_requires_it(
         for_real(tmp_path, given, "http://127.0.0.1:1")
     monkeypatch.delenv(REQUIRE_TOOLS)
     assert for_real(tmp_path, given, "http://127.0.0.1:1")["UV"] == str(other)
+
+
+# bootstrap.py, stood in for: it records the Python it runs on, and whether it was
+# given the job's bearer for OIDC tokens.
+STAND_IN_BOOTSTRAP = """import json, os, sys
+with open(os.path.join(os.environ["RUNNER_TEMP"], "ran.json"), "w") as f:
+    json.dump({
+        "executable": sys.executable,
+        "venv": sys.prefix != sys.base_prefix,
+        "bearer": os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
+    }, f)
+"""
+
+
+def test_bootstrap_sh_never_runs_the_project_s_python(
+    tmp_path: Path, given: Release
+) -> None:
+    """With the real uv, beside a project whose .venv is on Python 3.15, built on the
+    very Python uv installs for the step, bootstrap.py runs on uv's Python, not the
+    .venv's, and nothing runs the .venv's interpreter, so nothing its site-packages
+    run at startup, such as a dependency's .pth file, runs in the step. Asked only
+    for 3.15, uv would take the .venv, even with `--managed-python`. Nor does a
+    UV_PYTHON_PREFERENCE, which uv refuses beside `--managed-python`, stop the step,
+    or the job's PYTHONPATH put a module of the checkout's before the standard
+    library's. 3.15 is installed in the step's own directory of Pythons, under
+    tmp_path, before the step runs, as a second run in a job finds it, with its
+    download kept in uv's cache for the next run; nothing is written in uv's own
+    directory of Pythons, whose links to each release an install rewrites."""
+    uv = for_real(tmp_path, given, "http://127.0.0.1:1")["UV"]
+    cache = subprocess.run(
+        [uv, "cache", "dir"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    pythons = tmp_path / "runner" / "invarith" / "python"
+    own = {
+        **{k: v for k, v in os.environ.items() if k != "UV_PYTHON_PREFERENCE"},
+        "UV_PYTHON_INSTALL_DIR": str(pythons),
+        "UV_PYTHON_CACHE_DIR": str(Path(cache) / "python-downloads"),
+    }
+    subprocess.run(
+        [uv, "python", "install", "--no-config", "--no-bin", "--no-progress", "3.15"],
+        env=own,
+        check=True,
+    )
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    subprocess.run(
+        [
+            uv,
+            "venv",
+            "--no-config",
+            "--quiet",
+            "--managed-python",
+            "--python",
+            "3.15",
+            str(checkout / ".venv"),
+        ],
+        env=own,
+        check=True,
+    )
+    probe = tmp_path / "probe.txt"
+    (
+        checkout / ".venv" / "lib" / "python3.15" / "site-packages" / "probe.pth"
+    ).write_text(
+        f"import os; open({str(probe)!r}, 'a').write("
+        "os.environ.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN', '-') + '\\n')\n"
+    )
+    action = tmp_path / "stand-in-action"
+    action.mkdir()
+    shutil.copy2(Path(bootstrap.__file__).parent / "bootstrap.sh", action)
+    (action / "bootstrap.py").write_text(STAND_IN_BOOTSTRAP)
+    # A module of the checkout's that the job's PYTHONPATH would put before the
+    # standard library's.
+    shadow = checkout / "json.py"
+    shadow.write_text(f"open({str(tmp_path / 'shadowed')!r}, 'w').close()\n")
+    inherited = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("UV_") and name != "VIRTUAL_ENV"
+    }
+    runner = bootstrap_sh(
+        tmp_path,
+        uv,
+        action,
+        {
+            **inherited,
+            "ACTIONS_ID_TOKEN_REQUEST_URL": TOKEN_URL,
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": JOB_BEARER,
+            "UV_PYTHON_PREFERENCE": "only-system",
+            "PYTHONPATH": str(checkout),
+        },
+        cwd=checkout,
+    )
+    ran = json.loads((runner / "ran.json").read_text())
+    assert ran["venv"] is False
+    assert Path(ran["executable"]).resolve().is_relative_to(pythons.resolve())
+    assert ran["bearer"] == JOB_BEARER
+    assert not probe.exists()
+    assert not (tmp_path / "shadowed").exists()
 
 
 def test_the_typescript_runtime_installed_and_checked(
