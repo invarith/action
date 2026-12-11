@@ -1,18 +1,26 @@
 name: Release
 
-# Tags a release when main's release/invarith.json names a version with no tag yet
-# (README.md, Releases; invarith/backend's decision D56). The tag is the invarith
-# release's version, so invarith/action@vX.Y.Z runs invarith X.Y.Z. A push to main
-# without release/, or whose version is tagged already, tags nothing.
+# Tags a release once CI has passed on main, where release/invarith.json names a
+# version with no tag yet (README.md, Releases; invarith/backend's decision D56). The
+# tag is the invarith release's version, so invarith/action@vX.Y.Z runs invarith
+# X.Y.Z. It tags the commit that last changed release/invarith.json, the release's,
+# and only where CI passed on that commit, so a later push's changes, which the
+# release doesn't name, are never in it. A push to main without release/, or whose
+# version is tagged already, tags nothing.
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
 
 permissions:
   contents: read
 
-# One release at a time, and one in progress is never cancelled.
+# One release at a time, and one in progress is never cancelled. GitHub still
+# cancels a run waiting here when a newer one comes; the newer run then tags the
+# latest release, and an earlier one it passed over is tagged by re-running the
+# cancelled run (README.md, Releases).
 concurrency:
   group: release
   cancel-in-progress: false
@@ -20,26 +28,58 @@ concurrency:
 jobs:
   release:
     name: Release
+    # A push's run, not a pull request's from a branch named main.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write # the tag and the GitHub release
+      actions: read # CI's runs on the release's commit
     steps:
+      # The commit CI passed on, with its history, to find the release's commit in.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.7"
 
+      # The release's commit, checked out, so its version and notes are read from
+      # the tree that's tagged.
+      - id: commit
+        name: Finds the commit that last changed release/invarith.json
+        run: |
+          commit="$(uv run --no-project --python 3.15 release_notes.py commit)"
+          if [ -n "$commit" ]; then
+            git checkout --quiet --detach "$commit"
+            echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          fi
+
       # release_notes.py untagged prints nothing where the commit names no release or
       # its tag exists, saying which, and fails where the tags can't be listed.
       - id: version
         name: Finds the version release/ names, if it has no tag yet
+        if: steps.commit.outputs.commit != ''
         run: |
           version="$(uv run --no-project --python 3.15 release_notes.py untagged)"
           if [ -n "$version" ]; then
             echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checks CI passed on the release's commit
+        if: steps.version.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.commit.outputs.commit }}
+        run: |
+          passed="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$COMMIT&event=push&status=success&per_page=1" --jq .total_count)"
+          if [ "$passed" = 0 ]; then
+            echo "::error title=Release::CI hasn't passed on $COMMIT, the commit that names the release, so it isn't tagged. Re-run CI on it, or name the release again in a new commit."
+            exit 1
           fi
 
       - name: Tags the release
@@ -47,8 +87,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
+          COMMIT: ${{ steps.commit.outputs.commit }}
         run: |
           uv run --no-project --python 3.15 release_notes.py notes > notes.md
           cat notes.md
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" \
+          gh release create "v$VERSION" --target "$COMMIT" --title "v$VERSION" \
             --notes-file notes.md

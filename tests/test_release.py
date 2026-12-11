@@ -12,7 +12,14 @@ import pytest
 
 import bootstrap
 import release_notes
-from release_notes import NotARelease, TagsUnknown, notes, untagged, version
+from release_notes import (
+    NotARelease,
+    TagsUnknown,
+    notes,
+    release_commit,
+    untagged,
+    version,
+)
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 
@@ -264,6 +271,58 @@ def tagged_repository(tmp_path: Path, *tags: str) -> str:
     return str(repository)
 
 
+def history(tmp_path: Path, *commits: tuple[str, str]) -> Path:
+    """A repository with a commit for each (path, content), in order."""
+    repository = tmp_path / "history"
+    repository.mkdir()
+
+    def git(*arguments: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *arguments],
+            cwd=repository,
+            check=True,
+            capture_output=True,
+        )
+
+    git("init", "--quiet")
+    for number, (path, content) in enumerate(commits):
+        (repository / path).parent.mkdir(parents=True, exist_ok=True)
+        (repository / path).write_text(content)
+        git("add", path)
+        git("commit", "--quiet", "-m", f"commit {number}")
+    return repository
+
+
+def commit_of(repository: Path, at: str) -> str:
+    return subprocess.run(
+        ["git", "rev-parse", at],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def test_the_release_s_commit_is_the_one_that_named_its_version(
+    tmp_path: Path,
+) -> None:
+    """The release workflow tags the commit that last changed release/invarith.json,
+    not a later push's, which holds changes the release doesn't name."""
+    repository = history(
+        tmp_path,
+        ("release/invarith.json", '{"version": "0.5.0"}'),
+        ("release/invarith.json", '{"version": "0.6.0"}'),
+        ("README.md", "later"),
+        ("release/cli.txt", "later still"),
+    )
+    assert release_commit("HEAD", repository) == commit_of(repository, "HEAD~2")
+    assert release_commit("HEAD~3", repository) == commit_of(repository, "HEAD~3")
+
+
+def test_no_commit_named_a_release(tmp_path: Path) -> None:
+    assert release_commit("HEAD", history(tmp_path, ("README.md", "one"))) is None
+
+
 def test_an_untagged_version(release: Path, tmp_path: Path) -> None:
     """The release workflow tags a version the repository has no tag for."""
     assert untagged(release, tagged_repository(tmp_path, "v0.5.0")) == "0.6.0"
@@ -385,4 +444,6 @@ def test_the_command(
     monkeypatch.setattr(release_notes, "REMOTE", tagged_repository(tmp_path, "v0.6.0"))
     assert release_notes.main(["untagged"]) == 0
     assert capsys.readouterr() == ("\n", "v0.6.0 is tagged already.\n")
+    assert release_notes.main(["commit"]) == 0
+    assert re.fullmatch(r"[0-9a-f]{40}\n", capsys.readouterr().out)
     assert release_notes.main(["publish"]) == 2

@@ -1,7 +1,11 @@
 """A release of this action: its version, which is the invarith release's it names,
 and its notes, from `release/` (README.md, Releases; invarith/backend's decision
-D56). The release workflow runs it on a push to `main`:
+D56). The release workflow runs it once CI has passed on a push to `main`:
 
+- `release_notes.py commit` prints the commit that last changed
+  `release/invarith.json`, at or before the one checked out: the release's commit,
+  which the workflow tags, rather than a later one holding other changes; or
+  nothing if none did;
 - `release_notes.py version` prints the version `release/invarith.json` names, or
   nothing if there's no `release/`, and fails if it isn't `X.Y.Z`;
 - `release_notes.py untagged` prints that version too, but nothing if the repository
@@ -19,7 +23,8 @@ import sys
 from pathlib import Path
 from typing import cast
 
-RELEASE = Path(__file__).resolve().parent / "release"
+ROOT = Path(__file__).resolve().parent
+RELEASE = ROOT / "release"
 # The repository whose tags `untagged` lists: this checkout's remote.
 REMOTE = "origin"
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -164,7 +169,7 @@ def untagged(directory: Path | None = None, remote: str | None = None) -> str | 
             remote or REMOTE,
             f"refs/tags/v{at}",
         ],
-        cwd=Path(__file__).resolve().parent,
+        cwd=ROOT,
         capture_output=True,
         text=True,
         check=False,
@@ -178,9 +183,24 @@ def untagged(directory: Path | None = None, remote: str | None = None) -> str | 
     )
 
 
+def release_commit(at: str = "HEAD", repository: Path | None = None) -> str | None:
+    """The commit that last changed `release/invarith.json`, at or before `at`, in
+    the repository at `repository`, this checkout's by default; None if none did."""
+    found = subprocess.run(
+        ["git", "log", "-1", "--format=%H", at, "--", "release/invarith.json"],
+        cwd=repository or ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return found.stdout.strip() or None
+
+
 def main(argv: list[str]) -> int:
     try:
         match argv:
+            case ["commit"]:
+                print(release_commit() or "")
             case ["version"]:
                 print(version() or "")
             case ["untagged"]:
@@ -195,7 +215,7 @@ def main(argv: list[str]) -> int:
                 print(notes(), end="")
             case _:
                 print(
-                    "Usage: release_notes.py version | untagged | notes",
+                    "Usage: release_notes.py commit | version | untagged | notes",
                     file=sys.stderr,
                 )
                 return 2

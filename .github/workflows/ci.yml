@@ -8,8 +8,11 @@ on:
 permissions:
   contents: read
 
+# A pull request's runs replace each other. Each push to main has a group of its own,
+# so none is cancelled while it waits, and every commit the release workflow may tag
+# has a run (release.yml).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

@@ -36,3 +36,45 @@ def test_ci_fails_a_real_install_s_test_whose_tools_are_missing() -> None:
         r"- run: uv run pytest -q\n\s+env:\n\s+INVARITH_TESTS_REQUIRE_TOOLS: \"1\"\n",
         ci,
     )
+
+
+def test_the_release_runs_once_ci_has_passed_on_a_push_to_main() -> None:
+    """The release workflow runs after CI, not beside it, on a push's run that
+    passed, at the commit CI checked, so it never tags a commit CI hasn't passed."""
+    release = (WORKFLOWS / "release.yml").read_text()
+    ci_name = re.search(r"^name: (.+)$", (WORKFLOWS / "ci.yml").read_text(), re.M)
+    assert ci_name is not None
+    assert re.search(
+        r"^on:\n  workflow_run:\n    workflows: \[" + re.escape(ci_name[1]) + r"\]\n"
+        r"    types: \[completed\]\n    branches: \[main\]\n\n",
+        release,
+        re.M,
+    )
+    assert "\n  push:" not in release
+    assert "github.event.workflow_run.conclusion == 'success'" in release
+    assert "github.event.workflow_run.event == 'push'" in release
+    assert "ref: ${{ github.event.workflow_run.head_sha }}" in release
+
+
+def test_the_release_tags_the_commit_that_names_it_once_ci_passed_on_it() -> None:
+    """It tags the commit that last changed release/invarith.json, not a later
+    push's, and only where a CI run of a push passed on that commit."""
+    release = (WORKFLOWS / "release.yml").read_text()
+    assert "release_notes.py commit" in release
+    assert 'git checkout --quiet --detach "$commit"' in release
+    assert (
+        "actions/workflows/ci.yml/runs?head_sha=$COMMIT&event=push&status=success"
+        in release
+    )
+    assert '--target "$COMMIT"' in release
+    assert "GITHUB_SHA" not in release
+
+
+def test_each_push_to_main_has_a_ci_run_of_its_own() -> None:
+    """No push's CI run is cancelled while it waits for another's, so the commit a
+    release names gets one."""
+    ci = (WORKFLOWS / "ci.yml").read_text()
+    assert (
+        "group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha "
+        "|| github.ref }}"
+    ) in ci
