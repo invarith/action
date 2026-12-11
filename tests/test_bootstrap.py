@@ -849,7 +849,7 @@ def test_what_it_installs_and_runs(tmp_path: Path, given: Release) -> None:
     runtime = next(str(packages / n) for n in given.packages if "runtime" in n)
     tools = str(home / "tools")
     assert [command for command, _ in commands.run] == [
-        ["uv", "venv", "--no-config", "--python", "3.15", str(home / "cli")],
+        ["uv", "venv", "--no-config", "--clear", "--python", "3.15", str(home / "cli")],
         [
             "uv",
             "pip",
@@ -2932,6 +2932,76 @@ def test_the_tools_installed_and_checked(
     site = next((home / "cli" / "lib").glob("python*/site-packages"))
     assert (site / "pinned_dep").is_dir()
     assert (site / "invarith_core").is_dir()
+
+
+@pytest.mark.parametrize("language", ["python", "typescript", "java", "csharp", "go"])
+def test_a_second_run_in_the_job(tmp_path: Path, given: Release, language: str) -> None:
+    """A job can run the action again, on the same runner, as one that checks two
+    projects does: the second run installs over what the first left under
+    $RUNNER_TEMP/invarith, each language's runtime or tools included, and runs the
+    check too."""
+    with_language = {
+        "typescript": with_typescript,
+        "java": with_java,
+        "csharp": with_csharp,
+        "go": with_go,
+    }.get(language)
+    if with_language is not None:
+        given = with_language(given, tmp_path)
+    with served_release(given) as address:
+        if language == "typescript":
+            variables = typescript_for_real(tmp_path, given, address)
+        else:
+            variables = for_real(tmp_path, given, address)
+        if language == "java":
+            variables["INVARITH_PROJECT"] = str(java_project(tmp_path, "gradle"))
+            jdk = job_bin(tmp_path / "jdk", "java", "javac")
+            variables["INVARITH_JAVA"] = str(jdk / "java")
+        elif language == "csharp":
+            variables["INVARITH_PROJECT"] = str(csharp_project(tmp_path, "project"))
+            variables["INVARITH_DOTNET"] = str(
+                job_bin(tmp_path / "sdk", "dotnet") / "dotnet"
+            )
+        elif language == "go":
+            variables["INVARITH_PROJECT"] = str(go_project(tmp_path, "module"))
+            variables["INVARITH_GO"] = str(job_bin(tmp_path / "sdk", "go") / "go")
+        records: list[dict[str, Any]] = []
+        for run in ("first", "second"):
+            out = io.StringIO()
+            code = bootstrap.main(variables, out=out)
+            assert code == 1, f"the {run} run: {out.getvalue()}"
+            assert "::warning" not in out.getvalue(), f"the {run} run"
+            recorded = sorted(tmp_path.glob("record.json*"))
+            records.append({p.name: json.loads(p.read_text()) for p in recorded})
+            for path in recorded:
+                path.unlink()
+    # The second run's setup and check were run as the first's were.
+    assert records[0] == records[1]
+
+
+@pytest.mark.parametrize("language", ["csharp", "go"])
+def test_a_second_run_leaves_nothing_of_the_first(
+    tmp_path: Path, given: Release, language: str
+) -> None:
+    """What an earlier run in the job left of the Python runtime, and of the C# or Go
+    tools, is removed before they're installed: uv would take the runtime as
+    installed without checking its files or the interpreter, and unpacking an archive
+    leaves the files an earlier release's held that this one doesn't."""
+    if language == "csharp":
+        given = with_csharp(given, tmp_path)
+        variables = csharp_job(tmp_path, given)
+    else:
+        given = with_go(given, tmp_path)
+        variables = go_job(tmp_path, given)
+    home = tmp_path / "runner" / "invarith"
+    left = [home / "tools" / "left.py", home / f"{language}-tools" / "left.txt"]
+    for path in left:
+        path.parent.mkdir(parents=True)
+        path.write_text("an earlier run's\n")
+    code, said = bootstrapped(variables, Network(given), Commands())
+    assert code == 0, said
+    assert [path for path in left if path.exists()] == []
+    assert (home / f"{language}-tools").is_dir()
 
 
 def test_a_pinned_package_with_another_hash_isn_t_installed(
