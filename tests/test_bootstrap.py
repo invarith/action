@@ -659,14 +659,32 @@ def test_an_interpreter_in_a_relative_directory_of_the_job_s_path(
     assert bootstrap.read_inputs(variables).python == str(interpreter)
 
 
+def test_an_interpreter_s_path_through_a_link_names_the_file_checked(
+    tmp_path: Path, given: Release, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`..` after a link to a directory goes up from where the link points, so the
+    path is kept as given, not collapsed to name another file, or none."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "shop" / "app").mkdir(parents=True)
+    (tmp_path / "app").symlink_to(tmp_path / "shop" / "app")
+    interpreter = job_bin(tmp_path / "shop", "python") / "python"
+    variables = environment(tmp_path, given, INVARITH_PYTHON="app/../job-bin/python")
+    found = bootstrap.read_inputs(variables).python
+    assert found is not None
+    assert os.path.isabs(found)
+    assert os.path.samefile(found, interpreter)
+
+
 # bootstrap.sh's tools, stood in for: curl and sha256sum, which fetch uv and check it;
 # tar, which unpacks it, copying the directory UNPACKED names; and uname, which names
 # the runner.
 SHELL_TOOLS = {
     "curl": 'while [ $# -gt 0 ]; do [ "$1" = --output ] && : > "$2"; shift; done',
     "sha256sum": "cat > /dev/null",
-    "tar": 'while [ $# -gt 0 ]; do [ "$1" = --directory ] && into="$2"; shift; done\n'
-    'cp -R "$UNPACKED" "$into/"',
+    "tar": (
+        'while [ $# -gt 0 ]; do [ "$1" = --directory ] && into="$2"; shift; done\n'
+        'cp -R "$UNPACKED" "$into/"'
+    ),
     "uname": '[ "$1" = -s ] && echo Linux || echo x86_64',
 }
 
