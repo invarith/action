@@ -58,27 +58,32 @@ export INVARITH_JOB_PATH="$PATH"
 
 export UV_CACHE_DIR="$home/cache"
 export UV_PYTHON_INSTALL_DIR="$home/python"
+# The uv bootstrap.py installs with.
+export UV="$uv"
 
-# bootstrap.py runs on a Python 3.15 that uv installs under $home/python, found, and
-# run, by its path. Asked only for a version, uv would take one it found first: a
-# virtual environment in the checkout, such as the project's .venv, or a Python on the
-# PATH, running whatever its site-packages run at startup, such as a dependency's .pth
-# file, in the step. The commands that install and find it, which ask about the
-# Pythons uv can see, aren't given the job's means of asking for OIDC tokens, and
-# `--no-bin` keeps the install from writing outside $home.
+# bootstrap.py runs on a Python 3.15 that uv installs under $home/python, found by its
+# path. Asked only for a version, uv would take one it found first: a virtual
+# environment in the checkout, such as the project's .venv, or a Python on the PATH,
+# running whatever its site-packages run at startup, such as a dependency's .pth file,
+# in the step. The commands that install and find it, which ask about the Pythons uv
+# can see, aren't given the job's means of asking for OIDC tokens, nor the job's
+# settings that would refuse `--managed-python`, stop the download, or keep it
+# outside $home. `--no-bin` keeps the install from writing outside $home too.
 if ! (
-  unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
-  "$uv" python install --no-config --no-bin --quiet 3.15
+  unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+    UV_PYTHON_PREFERENCE UV_PYTHON_DOWNLOADS UV_PYTHON_CACHE_DIR
+  "$uv" python install --no-config --no-bin --no-progress 3.15
 ); then
   echo "::error title=invarith::uv couldn't install Python 3.15; its message is above."
   exit 2
 fi
 if ! python=$(
-  unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+  unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN UV_PYTHON_PREFERENCE
   "$uv" python find --no-config --no-project --system --managed-python 3.15
 ); then
   echo "::error title=invarith::uv couldn't find the Python 3.15 it installed; its message is above."
   exit 2
 fi
-exec "$uv" run --no-project --no-config --python "$python" \
-  "$GITHUB_ACTION_PATH/bootstrap.py"
+# -I: none of the job's PYTHON variables, such as PYTHONPATH, no user site-packages,
+# and not the script's directory, so bootstrap.py imports only the standard library.
+exec "$python" -I "$GITHUB_ACTION_PATH/bootstrap.py"

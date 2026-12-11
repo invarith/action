@@ -3,8 +3,10 @@ invarith release this action release names, checks them, installs them beside th
 project's environment, and runs `invarith check` (README.md; invarith's decisions D10,
 D13 and D55).
 
-uv runs it on a Python 3.15 it installs, never one it finds in the checkout or on the
-PATH (bootstrap.sh), with Python's standard library only. In order:
+bootstrap.sh runs it on a Python 3.15 that uv installs, never one it finds in the
+checkout or on the PATH, with `-I`, so it reads none of the job's PYTHON variables,
+such as PYTHONPATH, nor the user's site-packages, and imports Python's standard
+library only. In order:
 
 1. **Which event.** Under `pull_request_target`, it refuses to run: that event runs
    with the base repository's permissions, so it would run a fork's code with them. A
@@ -93,8 +95,10 @@ reason. bootstrap.sh hands it the python input as the workflow gave it, so it ca
 the input left at its default from one the workflow set.
 
 A token, and a download link, is never printed. Nothing it runs but `invarith check`,
-which signs in with them, is given the job's means of asking for OIDC tokens. It exits
-with 2 when the tools can't be had, with why.
+which signs in with them, is given the job's means of asking for OIDC tokens. That
+keeps them from what reads its own environment: a process the runner's user runs
+could still read them from this script's, or the step's shell's, through /proc. It
+exits with 2 when the tools can't be had, with why.
 """
 
 import hashlib
@@ -1154,7 +1158,7 @@ def install(
         ),
     ]
     for what, command in steps:
-        if execute(command, _without_tokens(environment)) != 0:
+        if execute(command, _for_uv(environment)) != 0:
             raise Stop(f"uv couldn't install {what}; its message is above.")
 
 
@@ -1604,6 +1608,15 @@ def _remove(directory: Path) -> None:
 def _without_tokens(environment: Mapping[str, str]) -> dict[str, str]:
     """The environment without the job's means of asking for OIDC tokens."""
     return {k: v for k, v in environment.items() if k not in TOKEN_VARIABLES}
+
+
+def _for_uv(environment: Mapping[str, str]) -> dict[str, str]:
+    """The environment the CLI's installs run uv with: without the job's means of
+    asking for OIDC tokens, nor a UV_PYTHON_PREFERENCE, which uv refuses beside
+    `--managed-python`."""
+    found = _without_tokens(environment)
+    found.pop("UV_PYTHON_PREFERENCE", None)
+    return found
 
 
 def _job_path(environment: Mapping[str, str]) -> str:

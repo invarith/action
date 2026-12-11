@@ -203,7 +203,7 @@ shellcheck bootstrap.sh
 
 The tests stand in for GitHub's token service and invarith's server. Some of them install small packages built in the test, for real, which they skip without `uv` on the PATH: wheels with uv; for a TypeScript project, npm packages with the npm beside the `node` on the PATH, which they skip without one too; for a small Java project and a small Kotlin one, the Java tools' jars; and for a small C# project and a small Go module, the C# and the Go tools' archives, unpacked; the Java, C# and Go ones with a stand-in CLI whose setup and check record how they were run, so no project is built. Two of them check that a package pinned with another hash or integrity isn't installed. CI runs them with the uv `bootstrap.sh` pins, which `setup-uv`'s `version` names in each workflow, and on the Node.js release invarith's TypeScript image holds. It sets `INVARITH_TESTS_REQUIRE_TOOLS` to `1`, under which a test that installs for real fails, rather than skips, without `uv`, or for a TypeScript project, `node` and `npm`, and fails where the `uv` on the PATH isn't the one `bootstrap.sh` pins, whatever installed it. `tests/test_workflows.py` checks that each workflow's `setup-uv` names that uv, and that CI sets the variable.
 
-CI also runs `bootstrap.sh` for real on x86_64 and arm64 runners (the `bootstrap` job in `.github/workflows/ci.yml`): it fetches uv, checks it, and has it run `bootstrap.py`, as for a pull request from a fork, which exits before asking for a token or installing anything.
+CI also runs `bootstrap.sh` for real on x86_64 and arm64 runners (the `bootstrap` job in `.github/workflows/ci.yml`): it fetches uv, checks it, has it install Python 3.15, and runs `bootstrap.py` on it, as for a pull request from a fork, which exits before asking for a token or installing anything.
 
 ### Rules and updates
 
@@ -233,7 +233,7 @@ gh api -X PUT repos/invarith/action/rulesets/<id> --input .github/rulesets/actio
 
 `tests/test_rulesets.py` checks what each ruleset protects.
 
-Dependabot updates the actions every workflow uses, CI's and the release workflow's, weekly (`.github/dependabot.yml`). The rest changes by hand: uv's version and checksums in `bootstrap.sh`, and with them its version in each workflow's `setup-uv` and the floor of `pyproject.toml`'s `required-version`, which `tests/test_workflows.py` checks against it; the Python release, `--python 3.15` in `bootstrap.sh` and `.github/workflows/release.yml` and `requires-python` in `pyproject.toml`; the development tools `uv.lock` pins; and the Node.js release CI sets up, `node-version` in `.github/workflows/ci.yml`, which follows the one invarith/backend's `adapters/typescript/image/Dockerfile` holds.
+Dependabot updates the actions every workflow uses, CI's and the release workflow's, weekly (`.github/dependabot.yml`). The rest changes by hand: uv's version and checksums in `bootstrap.sh`, and with them its version in each workflow's `setup-uv` and the floor of `pyproject.toml`'s `required-version`, which `tests/test_workflows.py` checks against it; the Python release, the `3.15` of `bootstrap.sh`'s `uv python install` and `uv python find` and their messages, `CLI_PYTHON` in `bootstrap.py`, `--python 3.15` in `.github/workflows/release.yml`, and `requires-python` in `pyproject.toml`; the development tools `uv.lock` pins; and the Node.js release CI sets up, `node-version` in `.github/workflows/ci.yml`, which follows the one invarith/backend's `adapters/typescript/image/Dockerfile` holds.
 
 ## Licence
 
