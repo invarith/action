@@ -15,9 +15,13 @@ import pytest
 import bootstrap
 import release_notes
 from release_notes import (
+    HistoryUnknown,
     NotARelease,
     TagsUnknown,
+    ci_state,
+    latest,
     notes,
+    on_main,
     release_commit,
     untagged,
     version,
@@ -298,6 +302,7 @@ def history(tmp_path: Path, *commits: tuple[str, str]) -> Path:
         subprocess.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *arguments],
             cwd=repository,
+            env=ISOLATED_GIT,
             check=True,
             capture_output=True,
         )
@@ -339,6 +344,111 @@ def test_the_release_s_commit_is_the_one_that_named_its_version(
 
 def test_no_commit_named_a_release(tmp_path: Path) -> None:
     assert release_commit("HEAD", history(tmp_path, ("README.md", "one"))) is None
+
+
+def test_a_shallow_history_can_t_name_the_release_s_commit(tmp_path: Path) -> None:
+    """In a shallow clone, git log would give its oldest commit, which would be
+    tagged as the release's, so it fails instead."""
+    repository = history(
+        tmp_path,
+        ("release/invarith.json", '{"version": "0.6.0"}'),
+        ("README.md", "later"),
+    )
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "--quiet", "--depth", "1", repository.as_uri(), str(shallow)],
+        check=True,
+        capture_output=True,
+        env=ISOLATED_GIT,
+    )
+    with pytest.raises(HistoryUnknown, match="fetch-depth 0"):
+        release_commit("HEAD", shallow)
+
+
+def test_a_commit_git_doesn_t_know(tmp_path: Path) -> None:
+    repository = history(tmp_path, ("release/invarith.json", '{"version": "0.6.0"}'))
+    with pytest.raises(HistoryUnknown, match="git log failed: fatal: "):
+        release_commit("0" * 40, repository)
+
+
+def test_a_commit_given_by_hand_is_on_main_and_names_a_release(tmp_path: Path) -> None:
+    """A release tagged by hand names a commit on main's history that holds
+    release/invarith.json, and not one on another branch."""
+    repository = history(
+        tmp_path,
+        ("README.md", "first"),
+        ("release/invarith.json", '{"version": "0.6.0"}'),
+        ("README.md", "later"),
+    )
+    named = commit_of(repository, "HEAD~1")
+    assert on_main(named[:12], repository) == named
+    with pytest.raises(NotARelease, match=r"holds no release/invarith\.json"):
+        on_main(commit_of(repository, "HEAD~2"), repository)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "elsewhere",
+        ],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        env=ISOLATED_GIT,
+    )
+    elsewhere = commit_of(repository, "HEAD")
+    subprocess.run(
+        ["git", "reset", "--quiet", "--hard", "HEAD~1"],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        env=ISOLATED_GIT,
+    )
+    with pytest.raises(HistoryUnknown, match="isn't on main's history"):
+        on_main(elsewhere, repository)
+
+
+@pytest.mark.parametrize(
+    ("runs", "state"),
+    [
+        ([{"status": "completed", "conclusion": "success"}], "passed"),
+        (
+            [
+                {"status": "completed", "conclusion": "failure"},
+                {"status": "completed", "conclusion": "success"},
+            ],
+            "passed",
+        ),
+        ([{"status": "in_progress", "conclusion": None}], "running"),
+        ([{"status": "queued", "conclusion": None}], "running"),
+        ([{"status": "completed", "conclusion": "failure"}], "failed"),
+        ([{"status": "completed", "conclusion": "cancelled"}], "failed"),
+        ([], "failed"),
+    ],
+)
+def test_ci_s_state_on_the_release_s_commit(
+    runs: list[dict[str, object]], state: str
+) -> None:
+    """A run still going isn't a failure: the release waits for it, and its own run
+    tags the release. No run at all, as for a commit that skipped CI, is one."""
+    assert ci_state({"total_count": len(runs), "workflow_runs": runs}) == state
+
+
+def test_the_newest_version_is_latest(tmp_path: Path) -> None:
+    """GitHub marks a release Latest unless told otherwise, so one created after a
+    newer one, as CI's runs finish out of order, isn't marked."""
+    remote = tagged_repository(
+        tmp_path, "v0.5.0", "v0.7.0", "x/refs/tags/v9.9.9", "v10.0.0-rc1", "other"
+    )
+    assert latest("0.6.0", remote, sleep=no_wait) is False
+    assert latest("0.8.0", remote, sleep=no_wait) is True
+    assert latest("0.7.0", remote, sleep=no_wait) is True
 
 
 def test_an_untagged_version(release: Path, tmp_path: Path) -> None:
@@ -518,8 +628,6 @@ def test_the_command(
     monkeypatch.setattr(release_notes, "REMOTE", tagged_repository(tmp_path, "v0.6.0"))
     assert release_notes.main(["untagged"]) == 0
     assert capsys.readouterr() == ("\n", "v0.6.0 is tagged already.\n")
-    assert release_notes.main(["commit"]) == 0
-    assert re.fullmatch(r"[0-9a-f]{40}\n", capsys.readouterr().out)
     monkeypatch.setattr(
         release_notes, "REMOTE", tagged_repository(tmp_path / "untagged")
     )
@@ -529,3 +637,41 @@ def test_the_command(
     assert release_notes.main(["untagged"]) == 0
     assert capsys.readouterr() == ("\n", "This commit names no release.\n")
     assert release_notes.main(["publish"]) == 2
+
+
+def test_the_commands_the_workflow_runs(
+    release: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The commands the release workflow runs, each on what it names, not this
+    checkout's release/ or history."""
+    monkeypatch.setattr(release_notes, "RELEASE", tmp_path / "no-release")
+    monkeypatch.setattr(release_notes, "WAITS", ())
+    monkeypatch.setattr(release_notes, "REMOTE", tagged_repository(tmp_path, "v0.5.0"))
+    for command in ("version", "untagged"):
+        assert release_notes.main([command, "--release", str(release)]) == 0
+        assert capsys.readouterr().out == "0.6.0\n"
+    assert release_notes.main(["notes", "--release", str(release)]) == 0
+    assert capsys.readouterr().out.startswith("invarith/action v0.6.0")
+    assert release_notes.main(["latest", "0.6.0"]) == 0
+    assert capsys.readouterr().out == "true\n"
+    assert release_notes.main(["latest", "v0.6.0"]) == 2
+    capsys.readouterr()
+    repository = history(
+        tmp_path,
+        ("release/invarith.json", '{"version": "0.6.0"}'),
+        ("README.md", "later"),
+    )
+    monkeypatch.setattr(release_notes, "ROOT", repository)
+    assert release_notes.main(["commit", "HEAD"]) == 0
+    assert capsys.readouterr().out == commit_of(repository, "HEAD~1") + "\n"
+    assert release_notes.main(["on-main", "HEAD~1"]) == 0
+    assert capsys.readouterr().out == commit_of(repository, "HEAD~1") + "\n"
+    assert release_notes.main(["commit", "0" * 40]) == 1
+    assert capsys.readouterr().err.startswith("git log failed: fatal: ")
+    runs = {"workflow_runs": [{"status": "completed", "conclusion": "success"}]}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(runs)))
+    assert release_notes.main(["ci-state"]) == 0
+    assert capsys.readouterr().out == "passed\n"

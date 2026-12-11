@@ -1,21 +1,30 @@
 """A release of this action: its version, which is the invarith release's it names,
 and its notes, from `release/` (README.md, Releases; invarith/backend's decision
-D56). The release workflow runs it once CI has passed on a push to `main`:
+D56). The release workflow runs it from `main`'s newest commit, so the script and
+the workflow agree, once CI has passed on a push, or when run by hand:
 
-- `release_notes.py commit` prints the commit that last changed
-  `release/invarith.json`, at or before the one checked out: the release's commit,
-  which the workflow tags, rather than a later one holding other changes; or
-  nothing if none did;
-- `release_notes.py untagged` prints the version `release/invarith.json` names, but
-  nothing if there's no `release/`, or if the repository has its tag, `vX.Y.Z`. It
-  fails if the version isn't `X.Y.Z`, or if the tags can't be listed, after
-  `ATTEMPTS` tries, so the release workflow stops rather than tag a version again;
-- `release_notes.py notes` prints the release's notes: invarith's packages with their
-  SHA-256s, and the third-party packages pinned for the CLI and the runtimes, the
-  TypeScript runtime's from its npm lockfile, if the release holds it.
+- `release_notes.py commit <commit>` prints the commit that last changed
+  `release/invarith.json`, at or before the one given: the release's commit, which
+  the workflow tags, rather than a later one holding other changes; or nothing if
+  none did. It fails in a shallow history, where it can't tell;
+- `release_notes.py on-main <commit>` prints the commit given, in full, if it's on
+  `main`'s history and holds `release/invarith.json`, for a release tagged by hand;
+- `release_notes.py untagged --release <directory>` prints the version the
+  `release/` there names, from the release's commit, but nothing if it names none,
+  or if the repository has its tag, `vX.Y.Z`. It fails if the version isn't
+  `X.Y.Z`, or if the tags can't be listed, after each of `WAITS`, so the workflow
+  stops rather than tag a version again;
+- `release_notes.py ci-state` reads, on standard input, GitHub's list of CI's runs of
+  a push on the release's commit, and prints `passed`, `running` or `failed`;
+- `release_notes.py latest <version>` prints `true` if the version is newer than
+  every version tagged, so its release is marked Latest, and `false` otherwise;
+- `release_notes.py notes --release <directory>` prints the release's notes:
+  invarith's packages with their SHA-256s, and the third-party packages pinned for
+  the CLI and the runtimes, the TypeScript runtime's from its npm lockfile, if the
+  release holds it.
 
-`release_notes.py version` prints the version alone, for a person checking
-`release/`; the workflow doesn't run it.
+`version`, `untagged` and `notes` read this checkout's `release/` without
+`--release`, and `version` prints the version alone, for a person checking it.
 """
 
 import json
@@ -47,6 +56,11 @@ class NotARelease(Exception):
 
 class TagsUnknown(Exception):
     """The repository's tags couldn't be listed. The message says why."""
+
+
+class HistoryUnknown(Exception):
+    """The checkout's history can't say which commit is the release's. The message
+    says why."""
 
 
 def version(directory: Path | None = None) -> str | None:
@@ -159,25 +173,16 @@ def _locked(lock: Path) -> list[tuple[str, str, str]]:
     return sorted(found)
 
 
-def untagged(
-    directory: Path | None = None,
-    remote: str | None = None,
-    sleep: Callable[[float], None] = time.sleep,
-) -> str | None:
-    """The version `release/invarith.json` names, if `remote` has no tag `vX.Y.Z` for
-    it; None without `release/`, or with the tag. The tags are listed with
-    `git ls-remote`, tried again after each of `WAITS` where it fails, and where every
-    try fails, as when the remote doesn't answer, it raises `TagsUnknown`, rather
-    than take that for a tag that isn't there."""
-    at = version(directory)
-    if at is None:
-        return None
-    wanted = f"refs/tags/v{at}"
+def _tags(pattern: str, remote: str | None, sleep: Callable[[float], None]) -> set[str]:
+    """The names of the remote's refs `git ls-remote --tags` lists for `pattern`,
+    tried again after each of `WAITS` where it fails. Where every try fails, as when
+    the remote doesn't answer, it raises `TagsUnknown`, rather than take that for no
+    tags."""
     failure = ""
     for wait in (*WAITS, None):
         try:
             listed = subprocess.run(
-                ["git", "ls-remote", "--tags", remote or REMOTE, wanted],
+                ["git", "ls-remote", "--tags", remote or REMOTE, pattern],
                 cwd=ROOT,
                 capture_output=True,
                 text=True,
@@ -190,10 +195,7 @@ def untagged(
             raise TagsUnknown(f"The tags couldn't be listed: {error}.") from None
         else:
             if listed.returncode == 0:
-                # A pattern matches the end of a ref's name, so only the whole name
-                # counts: refs/tags/x/refs/tags/v0.6.0 isn't v0.6.0.
-                refs = {line.split("\t", 1)[-1] for line in listed.stdout.splitlines()}
-                return None if wanted in refs else at
+                return {line.split("\t", 1)[-1] for line in listed.stdout.splitlines()}
             # git's first line says what failed, such as "fatal: unable to access".
             said = listed.stderr.strip().splitlines()
             failure = f"git ls-remote exited {listed.returncode}" + (
@@ -204,17 +206,117 @@ def untagged(
     raise TagsUnknown(f"The tags couldn't be listed: {failure}.")
 
 
+def untagged(
+    directory: Path | None = None,
+    remote: str | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str | None:
+    """The version `release/invarith.json` names, if `remote` has no tag `vX.Y.Z` for
+    it; None without `release/`, or with the tag. A pattern matches the end of a
+    ref's name, so only the whole name counts: refs/tags/x/refs/tags/v0.6.0 isn't
+    v0.6.0."""
+    at = version(directory)
+    if at is None:
+        return None
+    wanted = f"refs/tags/v{at}"
+    return None if wanted in _tags(wanted, remote, sleep) else at
+
+
+def _parts(given: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in given.split("."))
+
+
+def latest(
+    at: str, remote: str | None = None, sleep: Callable[[float], None] = time.sleep
+) -> bool:
+    """Whether `at` is newer than every version `remote` has a tag `vX.Y.Z` for, so
+    its release is the one GitHub shows as Latest, though releases can be created
+    out of order, as CI's runs on two releases finish."""
+    tagged = [
+        name.removeprefix("refs/tags/v")
+        for name in _tags("refs/tags/v*", remote, sleep)
+        if re.fullmatch(r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+", name)
+    ]
+    return all(_parts(at) > _parts(other) for other in tagged if other != at)
+
+
+def ci_state(runs: object) -> str:
+    """`passed` where one of GitHub's listed runs succeeded, `running` where none did
+    and one hasn't finished, and `failed` otherwise, none listed included, as for a
+    commit whose message asks to skip CI. `runs` is the answer to
+    `GET /repos/{owner}/{repo}/actions/workflows/ci.yml/runs`."""
+    listed = (
+        cast(dict[str, object], runs).get("workflow_runs")
+        if isinstance(runs, dict)
+        else None
+    )
+    found = [
+        cast(dict[str, object], run)
+        for run in (cast(list[object], listed) if isinstance(listed, list) else [])
+        if isinstance(run, dict)
+    ]
+    if any(run.get("conclusion") == "success" for run in found):
+        return "passed"
+    if any(run.get("status") != "completed" for run in found):
+        return "running"
+    return "failed"
+
+
+def _git(repository: Path | None, *arguments: str) -> str:
+    """git's standard output, or `HistoryUnknown` with its first line of error."""
+    try:
+        done = subprocess.run(
+            ["git", *arguments],
+            cwd=repository or ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except subprocess.CalledProcessError as error:
+        said = (error.stderr or "").strip().splitlines()
+        raise HistoryUnknown(
+            f"git {arguments[0]} failed"
+            + (f": {said[0].rstrip('.')}" if said else "")
+            + "."
+        ) from None
+    return done.stdout.strip()
+
+
 def release_commit(at: str = "HEAD", repository: Path | None = None) -> str | None:
     """The commit that last changed `release/invarith.json`, at or before `at`, in
-    the repository at `repository`, this checkout's by default; None if none did."""
-    found = subprocess.run(
-        ["git", "log", "-1", "--format=%H", at, "--", "release/invarith.json"],
-        cwd=repository or ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
+    the repository at `repository`, this checkout's by default; None if none did.
+    In a shallow history, `git log` would give the oldest commit it has, so it
+    raises `HistoryUnknown` instead."""
+    if _git(repository, "rev-parse", "--is-shallow-repository") == "true":
+        raise HistoryUnknown(
+            "The checkout's history is shallow, so the release's commit can't be "
+            "found: check out with fetch-depth 0."
+        )
+    found = _git(
+        repository, "log", "-1", "--format=%H", at, "--", "release/invarith.json"
     )
-    return found.stdout.strip() or None
+    return found or None
+
+
+def on_main(commit: str, repository: Path | None = None) -> str:
+    """`commit` in full, if it's in the history of the commit checked out, `main`'s,
+    and holds `release/invarith.json`; `HistoryUnknown` or `NotARelease` otherwise."""
+    full = _git(repository, "rev-parse", "--verify", f"{commit}^{{commit}}")
+    try:
+        _git(repository, "merge-base", "--is-ancestor", full, "HEAD")
+    except HistoryUnknown:
+        raise HistoryUnknown(f"{full} isn't on main's history.") from None
+    try:
+        _git(repository, "cat-file", "-e", f"{full}:release/invarith.json")
+    except HistoryUnknown:
+        raise NotARelease(f"{full} holds no release/invarith.json.") from None
+    return full
+
+
+USAGE = (
+    "Usage: release_notes.py commit [<commit>] | on-main <commit> | ci-state | "
+    "latest <version> | version|untagged|notes [--release <directory>]"
+)
 
 
 def main(argv: list[str]) -> int:
@@ -222,28 +324,39 @@ def main(argv: list[str]) -> int:
         match argv:
             case ["commit"]:
                 print(release_commit() or "")
-            case ["version"]:
-                print(version() or "")
-            case ["untagged"]:
-                at = version()
-                found = untagged()
+            case ["commit", at]:
+                print(release_commit(at) or "")
+            case ["on-main", commit]:
+                print(on_main(commit))
+            case ["ci-state"]:
+                print(ci_state(json.loads(sys.stdin.read())))
+            case ["latest", at] if VERSION.fullmatch(at):
+                print("true" if latest(at) else "false")
+            case ["version"] | ["version", "--release", _]:
+                print(version(_directory(argv)) or "")
+            case ["untagged"] | ["untagged", "--release", _]:
+                directory = _directory(argv)
+                at = version(directory)
+                found = untagged(directory)
                 if at is None:
                     print("This commit names no release.", file=sys.stderr)
                 elif found is None:
                     print(f"v{at} is tagged already.", file=sys.stderr)
                 print(found or "")
-            case ["notes"]:
-                print(notes(), end="")
+            case ["notes"] | ["notes", "--release", _]:
+                print(notes(_directory(argv)), end="")
             case _:
-                print(
-                    "Usage: release_notes.py commit | version | untagged | notes",
-                    file=sys.stderr,
-                )
+                print(USAGE, file=sys.stderr)
                 return 2
-    except (NotARelease, TagsUnknown) as error:
+    except (NotARelease, TagsUnknown, HistoryUnknown) as error:
         print(error, file=sys.stderr)
         return 1
     return 0
+
+
+def _directory(argv: list[str]) -> Path | None:
+    """The directory `--release` names, if it's given."""
+    return Path(argv[2]) if len(argv) == 3 else None
 
 
 if __name__ == "__main__":

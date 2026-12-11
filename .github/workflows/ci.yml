@@ -10,7 +10,8 @@ permissions:
 
 # A pull request's runs replace each other. Each push to main has a group of its own,
 # so none is cancelled while it waits, and every commit the release workflow may tag
-# has a run (release.yml).
+# has a run (release.yml), unless its message asks GitHub to skip CI, as with
+# [skip ci].
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

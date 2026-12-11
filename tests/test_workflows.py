@@ -70,34 +70,68 @@ def test_ci_fails_a_real_install_s_test_whose_tools_are_missing() -> None:
 
 def test_the_release_runs_once_ci_has_passed_on_a_push_to_main() -> None:
     """The release workflow runs after CI, not beside it, on a push's run that
-    passed, at the commit CI checked, so it never tags a commit CI hasn't passed."""
+    passed, or by hand from main, so it never tags a commit CI hasn't passed."""
     release = (WORKFLOWS / "release.yml").read_text()
     ci_name = re.search(r"^name: (.+)$", (WORKFLOWS / "ci.yml").read_text(), re.M)
     assert ci_name is not None
     assert re.search(
         r"^on:\n  workflow_run:\n    workflows: \[" + re.escape(ci_name[1]) + r"\]\n"
-        r"    types: \[completed\]\n    branches: \[main\]\n\n",
+        r"    types: \[completed\]\n    branches: \[main\]\n  workflow_dispatch:\n",
         release,
         re.M,
     )
     assert "\n  push:" not in release
     assert "github.event.workflow_run.conclusion == 'success'" in release
     assert "github.event.workflow_run.event == 'push'" in release
-    assert "ref: ${{ github.event.workflow_run.head_sha }}" in release
+    assert (
+        "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
+        in release
+    )
+
+
+def test_the_release_reads_the_release_s_commit_with_main_s_script() -> None:
+    """It checks out main's newest commit, whose release_notes.py is the workflow's,
+    with all its history, and reads the release's commit's release/ with it, so an
+    older commit's script, which may lack a command, never runs."""
+    release = (WORKFLOWS / "release.yml").read_text()
+    checkout = re.search(
+        r"uses: actions/checkout@\S+.*\n(\s+with:\n(?:\s{10}.*\n)+)", release
+    )
+    assert checkout is not None
+    assert "fetch-depth: 0" in checkout[1]
+    assert "ref:" not in checkout[1]
+    assert 'release_notes.py commit "$CHECKED"' in release
+    assert 'git archive "$commit" release | tar -x -C "$RUNNER_TEMP/at"' in release
+    assert 'release_notes.py untagged --release "$RELEASE"' in release
+    assert 'release_notes.py notes --release "$RELEASE"' in release
+    assert "git checkout" not in release
 
 
 def test_the_release_tags_the_commit_that_names_it_once_ci_passed_on_it() -> None:
     """It tags the commit that last changed release/invarith.json, not a later
-    push's, and only where a CI run of a push passed on that commit."""
+    push's, only where a CI run of a push passed on that commit, waits where one is
+    still running, and marks it Latest only where it's the newest version."""
     release = (WORKFLOWS / "release.yml").read_text()
-    assert "release_notes.py commit" in release
-    assert 'git checkout --quiet --detach "$commit"' in release
     assert (
-        "actions/workflows/ci.yml/runs?head_sha=$COMMIT&event=push&status=success"
+        "actions/workflows/ci.yml/runs?head_sha=$COMMIT&event=push&per_page=100"
         in release
     )
+    assert "release_notes.py ci-state" in release
+    assert "if: steps.ci.outputs.passed == 'true'" in release
     assert '--target "$COMMIT"' in release
+    assert '--latest="$latest"' in release
     assert "GITHUB_SHA" not in release
+
+
+def test_no_release_run_is_cancelled_while_it_waits() -> None:
+    """With queue: max, a run waits its turn rather than be cancelled by the next,
+    so no release goes untagged for another's run."""
+    release = (WORKFLOWS / "release.yml").read_text()
+    assert re.search(
+        r"^concurrency:\n  group: release\n  cancel-in-progress: false\n  queue: max\n",
+        release,
+        re.M,
+    )
 
 
 def test_each_push_to_main_has_a_ci_run_of_its_own() -> None:

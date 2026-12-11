@@ -7,56 +7,79 @@ name: Release
 # and only where CI passed on that commit, so a later push's changes, which the
 # release doesn't name, are never in it. A push to main without release/, or whose
 # version is tagged already, tags nothing.
+#
+# Run by hand, from main, it tags the release that a commit on main names, where the
+# release's own commit can't pass CI, such as one a change merged alongside it broke.
 
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: >-
+          A commit on main whose CI passed, and whose release/ names the release to
+          tag
+        required: true
+        type: string
 
 permissions:
   contents: read
 
-# One release at a time, and one in progress is never cancelled. GitHub still
-# cancels a run waiting here when a newer one comes; the newer run then tags the
-# latest release, and an earlier one it passed over is tagged by re-running the
-# cancelled run (README.md, Releases).
+# One release at a time, in the order runs come, none cancelled, waiting or in
+# progress: with queue: max, up to 100 runs wait their turn, where by default a run
+# waiting is cancelled when another comes. A run whose job is skipped waits its turn
+# too, briefly, and cancels none.
 concurrency:
   group: release
   cancel-in-progress: false
+  queue: max
 
 jobs:
   release:
     name: Release
-    # A push's run, not a pull request's from a branch named main.
+    # By hand from main; otherwise a push's CI run that passed, not a pull request's
+    # from a branch named main.
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push'
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write # the tag and the GitHub release
       actions: read # CI's runs on the release's commit
     steps:
-      # The commit CI passed on, with its history, to find the release's commit in.
+      # main's newest commit, whose release_notes.py is this workflow's, with all its
+      # history, which holds the commit CI checked.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.7"
 
-      # The release's commit, checked out, so its version and notes are read from
-      # the tree that's tagged.
+      # The release's commit, with its release/ extracted, so its version and notes
+      # are read from the tree that's tagged, by this commit's release_notes.py.
       - id: commit
-        name: Finds the commit that last changed release/invarith.json
+        name: Finds the release's commit
+        env:
+          CHECKED: ${{ github.event.workflow_run.head_sha }}
+          GIVEN: ${{ inputs.commit }}
         run: |
-          commit="$(uv run --no-project --python 3.15 release_notes.py commit)"
+          if [ -n "$GIVEN" ]; then
+            commit="$(uv run --no-project --python 3.15 release_notes.py on-main "$GIVEN")"
+          else
+            commit="$(uv run --no-project --python 3.15 release_notes.py commit "$CHECKED")"
+          fi
           if [ -n "$commit" ]; then
-            git checkout --quiet --detach "$commit"
+            mkdir -p "$RUNNER_TEMP/at"
+            git archive "$commit" release | tar -x -C "$RUNNER_TEMP/at"
             echo "commit=$commit" >> "$GITHUB_OUTPUT"
+            echo "release=$RUNNER_TEMP/at/release" >> "$GITHUB_OUTPUT"
           fi
 
       # release_notes.py untagged prints nothing where the commit names no release or
@@ -64,32 +87,47 @@ jobs:
       - id: version
         name: Finds the version release/ names, if it has no tag yet
         if: steps.commit.outputs.commit != ''
+        env:
+          RELEASE: ${{ steps.commit.outputs.release }}
         run: |
-          version="$(uv run --no-project --python 3.15 release_notes.py untagged)"
+          version="$(uv run --no-project --python 3.15 release_notes.py untagged --release "$RELEASE")"
           if [ -n "$version" ]; then
             echo "version=$version" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Checks CI passed on the release's commit
+      # A run of CI still going on the release's commit tags it when it passes.
+      - id: ci
+        name: Checks CI passed on the release's commit
         if: steps.version.outputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ steps.commit.outputs.commit }}
         run: |
-          passed="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$COMMIT&event=push&status=success&per_page=1" --jq .total_count)"
-          if [ "$passed" = 0 ]; then
-            echo "::error title=Release::CI hasn't passed on $COMMIT, the commit that names the release, so it isn't tagged. Re-run CI on it, or name the release again in a new commit."
-            exit 1
-          fi
+          state="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$COMMIT&event=push&per_page=100" \
+            | uv run --no-project --python 3.15 release_notes.py ci-state)"
+          case "$state" in
+            passed)
+              echo "passed=true" >> "$GITHUB_OUTPUT"
+              ;;
+            running)
+              echo "::notice title=Release::CI is still running on $COMMIT, the release's commit. Its run tags the release once it passes."
+              ;;
+            *)
+              echo "::error title=Release::CI hasn't passed on $COMMIT, the release's commit: its run failed, or there's none, as for a commit whose message asks to skip CI. Re-run CI on it if it failed for a reason outside it; otherwise run this workflow by hand from main, with commit naming a later commit on main whose CI passed and whose release/ names the same release."
+              exit 1
+              ;;
+          esac
 
       - name: Tags the release
-        if: steps.version.outputs.version != ''
+        if: steps.ci.outputs.passed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           COMMIT: ${{ steps.commit.outputs.commit }}
+          RELEASE: ${{ steps.commit.outputs.release }}
         run: |
-          uv run --no-project --python 3.15 release_notes.py notes > notes.md
+          latest="$(uv run --no-project --python 3.15 release_notes.py latest "$VERSION")"
+          uv run --no-project --python 3.15 release_notes.py notes --release "$RELEASE" > notes.md
           cat notes.md
           gh release create "v$VERSION" --target "$COMMIT" --title "v$VERSION" \
-            --notes-file notes.md
+            --notes-file notes.md --latest="$latest"
