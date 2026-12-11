@@ -19,6 +19,7 @@ import io
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import struct
@@ -604,6 +605,8 @@ def test_a_release_that_isn_t_whole(
         ("http://invarith.example", False),
         ("invarith.example", False),
         ("", False),
+        ("https://[::1", False),
+        ("https://[invarith]/", False),
     ],
 )
 def test_the_server_is_https_or_this_machine(
@@ -732,6 +735,47 @@ def test_bootstrap_sh_gives_the_python_input_as_the_workflow_gave_it(
         check=True,
     )
     assert (runner / "python").read_text() == python
+
+
+@pytest.mark.parametrize(
+    ("fails", "said"),
+    [
+        ("mkdir", "The step's directory under RUNNER_TEMP couldn't be made"),
+        ("tar", "couldn't be unpacked under RUNNER_TEMP"),
+    ],
+)
+def test_bootstrap_sh_stops_with_2_where_it_can_t_write(
+    tmp_path: Path, fails: str, said: str
+) -> None:
+    """A RUNNER_TEMP that can't hold the step's directory, or uv's archive that can't
+    be unpacked in it, as on a full disk: with 2 and why, not with 1, or tar's own
+    exit code, and nothing said."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name, script in {**SHELL_TOOLS, "tar": "exit 2"}.items():
+        (tools / name).write_text(f"#!/bin/sh\n{script}\n")
+        (tools / name).chmod(0o755)
+    runner = tmp_path / "runner"
+    if fails == "mkdir":
+        runner.write_text("")
+    else:
+        runner.mkdir()
+    action = Path(bootstrap.__file__).parent
+    done = subprocess.run(
+        [cast(str, shutil.which("bash")), str(action / "bootstrap.sh")],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tools}:/usr/bin:/bin",
+            "RUNNER_TEMP": str(runner),
+            "GITHUB_ACTION_PATH": str(action),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 2
+    assert "::error title=invarith::" in done.stdout
+    assert said in done.stdout
 
 
 # The token and the links
@@ -901,15 +945,55 @@ def test_the_server_lists_another_checksum(tmp_path: Path, given: Release) -> No
 
 
 def test_a_file_the_step_can_t_write_stops_it(tmp_path: Path, given: Release) -> None:
-    """As a full disk would: with 2, and what failed, not a traceback and 1, which is
-    the exit code of a run that failed."""
-    blocked = tmp_path / "not-a-directory"
-    blocked.write_text("")
-    variables = environment(tmp_path, given, RUNNER_TEMP=str(blocked))
+    """As a full disk would: with 2, and what failed, escaped for the workflow command
+    it's in, not a traceback and 1, which is the exit code of a run that failed."""
+    runner = tmp_path / "run%ner"
+    (runner / "invarith" / "packages" / sorted(given.packages)[0]).mkdir(parents=True)
+    variables = environment(tmp_path, given, RUNNER_TEMP=str(runner))
     code, said = bootstrapped(variables, Network(given), Commands())
     assert code == 2
     assert said.startswith("::error title=invarith::The step couldn't go on: ")
-    assert str(blocked / "invarith") in said
+    assert "run%25ner" in said
+    assert "run%ner" not in said
+
+
+def test_a_command_the_step_can_t_start_stops_it(
+    tmp_path: Path, given: Release
+) -> None:
+    variables = environment(tmp_path, given, UV=str(tmp_path / "no-uv"))
+    out = io.StringIO()
+    code = bootstrap.main(
+        variables, send=Network(given), execute=bootstrap.run, out=out
+    )
+    assert code == 2
+    assert out.getvalue().startswith(
+        "::error title=invarith::The step couldn't go on: "
+    )
+    assert str(tmp_path / "no-uv") in out.getvalue()
+
+
+def test_an_answer_nested_too_deeply(tmp_path: Path, given: Release) -> None:
+    """Python's JSON decoder gives up on it with a RecursionError, which the step
+    reads as an answer with nothing in it."""
+    network = Network(given)
+    network.answers[f"{TOKEN_URL}&audience=https%3A%2F%2Finvarith.ai"] = Answer(
+        200, b"[" * 100_000
+    )
+    code, said = bootstrapped(environment(tmp_path, given), network, Commands())
+    assert code == 2
+    assert "token service answered 200 with no token" in said
+
+
+@pytest.mark.parametrize("unpacker", ["unpack", "unpack_tools"])
+def test_an_archive_cut_short_can_t_be_unpacked(tmp_path: Path, unpacker: str) -> None:
+    """Its gzip stream ends early, which Python reports as an EOFError, not a
+    tarfile error."""
+    archive = tools_archive(
+        tmp_path / "cut.tar.gz", {"package/random.txt": secrets.token_hex(100_000)}
+    )
+    archive.write_bytes(archive.read_bytes()[: archive.stat().st_size // 2])
+    with pytest.raises(bootstrap.Stop, match="couldn't be unpacked"):
+        getattr(bootstrap, unpacker)(archive, tmp_path / "into")
 
 
 def test_a_download_that_doesn_t_match(tmp_path: Path, given: Release) -> None:
