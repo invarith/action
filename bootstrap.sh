@@ -6,7 +6,8 @@
 #
 # uv's version and checksums are from uv's GitHub releases, `uv-<target>.tar.gz.sha256`
 # beside each archive. Dependabot doesn't update them: they change by hand, with
-# UV_VERSION.
+# UV_VERSION, and with them the `version` each workflow's setup-uv names and
+# pyproject.toml's required-version, which tests/test_workflows.py checks.
 set -euo pipefail
 
 UV_VERSION=0.13.7
@@ -47,22 +48,11 @@ if ! echo "$sha256  $archive" | sha256sum --check --status; then
 fi
 tar --extract --gzip --file "$archive" --directory "$home"
 
-# The project's interpreter, found on the job's PATH now: uv puts its own Python first
-# on the PATH of what it runs. A relative path is made absolute, without following
-# links, since a virtual environment's interpreter is one. One that isn't found is
-# left as given, for bootstrap.py, since a TypeScript project needs none (invarith's
-# decision D84).
-given="${INVARITH_PYTHON:-python}"
-if found="$(command -v -- "$given")"; then
-  case "$found" in
-    /*) ;;
-    *) found="$PWD/$found" ;;
-  esac
-  export INVARITH_PYTHON="$found"
-else
-  export INVARITH_PYTHON="$given"
-fi
-# The job's own PATH, which invarith check runs with.
+# The job's own PATH, which invarith check runs with, and on which bootstrap.py finds
+# the executables the inputs name, since uv puts its own Python first on the PATH of
+# what it runs. The python input reaches bootstrap.py as the workflow gave it, so it
+# can tell the input left at its default from one the workflow set (invarith's
+# decision D86).
 export INVARITH_JOB_PATH="$PATH"
 
 export UV_CACHE_DIR="$home/cache"

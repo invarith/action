@@ -87,16 +87,18 @@ uv runs it on a Python it provides, with Python's standard library only. In orde
    PATH, which bootstrap.sh keeps, since uv puts its own Python first on the PATH of
    what it runs. Its exit code is the step's.
 
-bootstrap.sh finds the project's interpreter on the job's PATH, for the same reason,
-and gives its absolute path, or leaves the input as it is if there's none, for this
-script to say so.
+This script finds the executables the inputs name on that PATH too, for the same
+reason. bootstrap.sh hands it the python input as the workflow gave it, so it can tell
+the input left at its default from one the workflow set.
 
 A token, and a download link, is never printed. It exits with 2 when the tools can't
 be had, with why.
 """
 
 import hashlib
+import http.client
 import json
+import math
 import os
 import re
 import shutil
@@ -300,16 +302,36 @@ class Inputs:
 
 
 def fetch(url: str, headers: Mapping[str, str]) -> Answer:
-    request = urllib.request.Request(url, headers=dict(headers))
+    """The answer to a GET of `url`, an error status's included, whose caller says
+    what the status means, so an error's body that can't be read is left empty. Any
+    other answer that can't be had stops the step, naming only the URL's host, never
+    the URL, which can be a signed link: an address that isn't valid, a server that
+    can't be reached, or an answer cut short or that isn't HTTP. http.client raises
+    the last two as its own exceptions, or as an OSError where the connection is
+    reset or times out partway through."""
+    host = _host(url)
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        request = urllib.request.Request(url, headers=dict(headers))
+        response = urllib.request.urlopen(request, timeout=TIMEOUT)
+    except urllib.error.HTTPError as error:
+        with error:
+            try:
+                return Answer(error.code, error.read(), _lowercase(error.headers))
+            except http.client.HTTPException, OSError:
+                return Answer(error.code, b"", _lowercase(error.headers))
+    except ValueError, http.client.InvalidURL:
+        raise Stop(f"{host}'s address isn't valid") from None
+    except (urllib.error.URLError, OSError) as error:
+        raise Stop(f"{host} couldn't be reached: {_reason(error)}") from None
+    except http.client.HTTPException as error:
+        raise Stop(f"{host}'s answer couldn't be read: {_name(error)}") from None
+    with response:
+        try:
             return Answer(
                 response.status, response.read(), _lowercase(response.headers)
             )
-    except urllib.error.HTTPError as error:
-        return Answer(error.code, error.read(), _lowercase(error.headers))
-    except (urllib.error.URLError, OSError) as error:
-        raise Stop(f"{_host(url)} couldn't be reached: {_reason(error)}") from None
+        except (http.client.HTTPException, OSError) as error:
+            raise Stop(f"{host}'s answer couldn't be read: {_name(error)}") from None
 
 
 def _lowercase(headers: Any) -> dict[str, str]:
@@ -705,7 +727,7 @@ def read_inputs(environment: Mapping[str, str]) -> Inputs:
         )
     minutes = environment.get("INVARITH_MINUTES", "15")
     try:
-        if not float(minutes) > 0:
+        if not (math.isfinite(float(minutes)) and float(minutes) > 0):
             raise ValueError
     except ValueError:
         raise Stop("The minutes input must be a number of minutes above 0.") from None
@@ -1074,7 +1096,8 @@ def install(
     execute: Run,
 ) -> None:
     """Install the CLI, the verifier, the core and the adapters, in a virtual
-    environment of their own."""
+    environment of their own, made afresh each run, since an earlier run in the job
+    leaves one, and uv makes none over one without `--clear`."""
     environment = home / "cli"
     wheels = [downloaded[name] for name in sorted(release.packages)]
     others = [str(w) for w in wheels if not w.name.startswith(RUNTIME_WHEEL)]
@@ -1082,7 +1105,15 @@ def install(
     steps: list[tuple[str, list[str]]] = [
         (
             "the CLI's environment",
-            [uv, "venv", "--no-config", "--python", CLI_PYTHON, str(environment)],
+            [
+                uv,
+                "venv",
+                "--no-config",
+                "--clear",
+                "--python",
+                CLI_PYTHON,
+                str(environment),
+            ],
         ),
         (
             "the CLI's pinned packages",
@@ -1127,8 +1158,11 @@ def install_python(
 ) -> Path | None:
     """Install the Python runtime and its pinned packages, for the project's
     interpreter, and give their directory, or None if uv couldn't, whose message
-    says why."""
+    says why. An earlier run in the job leaves its runtime there, which uv would take
+    as installed without checking its files or this interpreter, so it's removed
+    first."""
     tools = home / "tools"
+    _remove(tools)
     runtime = next(
         downloaded[name] for name in release.packages if name.startswith(RUNTIME_WHEEL)
     )
@@ -1494,8 +1528,11 @@ def _set_up_in_place(
 def unpack_tools(archive: Path, into: Path) -> None:
     """A tools' archive's files and directories, extracted into `into`, by their paths
     in it. Anything else in it, such as a link, or a path outside `into`, stops
-    here."""
-    into.mkdir(parents=True, exist_ok=True)
+    here. What an earlier run in the job left in `into` is removed first, so no file
+    an earlier release's archive held, and this one doesn't, is left beside its
+    files."""
+    _remove(into)
+    into.mkdir(parents=True)
     try:
         with tarfile.open(archive, "r:gz") as tar:
             members = tar.getmembers()
@@ -1540,6 +1577,17 @@ def unpack(package: Path, into: Path) -> None:
         raise Stop(f"{package.name} couldn't be unpacked: {error}") from None
 
 
+def _remove(directory: Path) -> None:
+    """Removes a directory the step writes, and what an earlier run in the job left
+    in it, if it's there."""
+    try:
+        shutil.rmtree(directory)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        raise Stop(f"{directory} couldn't be removed: {error}") from None
+
+
 def _job_path(environment: Mapping[str, str]) -> str:
     """The job's own PATH, which bootstrap.sh keeps, since uv puts its own Python
     first on the PATH of what it runs."""
@@ -1547,15 +1595,15 @@ def _job_path(environment: Mapping[str, str]) -> str:
 
 
 def _executable(given: str, path: str) -> str | None:
-    """An executable the job names: a name, found on `path`, or a path, made absolute
-    without following links, since a virtual environment's interpreter is one."""
-    if os.sep in given:
-        found: str | None = os.path.abspath(given)
-    else:
-        found = shutil.which(given, path=path)
+    """An executable the job names: a name, found on `path`, or a path. Either is
+    made absolute, since a name may be found in a relative directory of `path`,
+    without following links, since a virtual environment's interpreter is one, or
+    collapsing `..`, which after a link would name another file than the one
+    checked."""
+    found = given if os.sep in given else shutil.which(given, path=path)
     if found is None or not os.access(found, os.X_OK) or os.path.isdir(found):
         return None
-    return found
+    return os.path.join(os.getcwd(), found)
 
 
 def _event(environment: Mapping[str, str]) -> dict[str, Any]:
@@ -1587,12 +1635,20 @@ def _fields(value: object) -> dict[str, Any]:
 
 
 def _host(url: str) -> str:
-    return urllib.parse.urlsplit(url).hostname or "The server"
+    try:
+        return urllib.parse.urlsplit(url).hostname or "The server"
+    except ValueError:
+        return "The server"
 
 
 def _reason(error: Exception) -> str:
     reason = getattr(error, "reason", None)
-    return str(reason) if reason is not None else type(error).__name__
+    return str(reason) if reason is not None else _name(error)
+
+
+def _name(error: Exception) -> str:
+    """The error's kind, without its message, which can quote what a server sent."""
+    return type(error).__name__
 
 
 if __name__ == "__main__":
