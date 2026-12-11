@@ -87,9 +87,9 @@ uv runs it on a Python it provides, with Python's standard library only. In orde
    PATH, which bootstrap.sh keeps, since uv puts its own Python first on the PATH of
    what it runs. Its exit code is the step's.
 
-bootstrap.sh finds the project's interpreter on the job's PATH, for the same reason,
-and gives its absolute path, or leaves the input as it is if there's none, for this
-script to say so.
+This script finds the executables the inputs name on that PATH too, for the same
+reason. bootstrap.sh hands it the python input as the workflow gave it, so it can tell
+the input left at its default from one the workflow set.
 
 A token, and a download link, is never printed. It exits with 2 when the tools can't
 be had, with why.
