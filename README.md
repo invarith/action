@@ -171,9 +171,22 @@ invarith's release workflow writes the four files and attaches them to invarith'
    ```
 
 2. Open a pull request, "Release invarith X.Y.Z", and merge it once CI passes. CI checks the files (`tests/test_release.py`).
-3. On that push to `main`, the release workflow (`.github/workflows/release.yml`) tags `vX.Y.Z` and creates a GitHub release, whose notes list invarith's packages with their SHA-256s, and the pinned packages (`release_notes.py`).
+3. Once CI passes on that push to `main`, the release workflow (`.github/workflows/release.yml`) runs, from `main`'s newest commit, so its script, `release_notes.py`, is the workflow's.
+   - **The release's commit:** it finds the commit that last changed `release/invarith.json` at or before the commit CI checked, with `release_notes.py commit`, which fails in a shallow history, where it can't tell.
+   - **Its version:** it reads the version that commit's `release/` names, extracted with `git archive`, with `release_notes.py untagged --release`, which fails on a version that isn't `X.Y.Z`. `untagged` lists the tags with `git ls-remote`, matching the tag's whole name, tries again twice where the listing fails or takes over a minute, and then fails, rather than take a failure for a missing tag and release the version again.
+   - **The tag:** unless the repository has a `vX.Y.Z` tag, it checks that a CI run of a push passed on the release's commit, and tags that commit, not a later push's, which would hold changes the release doesn't name. Its GitHub release's notes list invarith's packages with their SHA-256s, and the pinned packages (`release_notes.py notes --release`), and it's marked Latest only where its version is newer than every one tagged (`release_notes.py latest`).
+
+   A push to `main` whose `release/` names a version that's tagged already tags nothing, so a change to the action alone ships with the next release.
+
+   The ruleset in `.github/rulesets/action-main.json` (Rules and updates, below) doesn't need a pull request's branch to be up to date with `main`, so the commit a squash merge lands may hold another change merged meanwhile. CI runs on it as on every push to `main`, each push with a run of its own that no later push cancels, and the release waits for it:
+   - **While CI is still running on the release's commit,** a later push's release run leaves the release to that commit's own run, with a notice.
+   - **Where CI failed on it, or never ran,** as for a commit whose message asks GitHub to skip CI, a later push's release run fails with an error saying so. Re-run CI on that commit where it failed for a reason outside it. Otherwise, once a later commit on `main` passes CI with the same `release/`, run the release workflow by hand, from `main`, in the Actions tab, with `commit` naming that commit; `release_notes.py on-main` checks that it's on `main`'s history and holds `release/invarith.json`, and the workflow checks CI passed on it as before, and tags it.
+   - **Runs wait their turn:** the workflow runs one release at a time, and with `queue: max`, a run waits its turn rather than be cancelled by the next.
+   - **A run that fails,** as when the tags can't be listed, is re-run in the Actions tab. A re-run keeps the commit CI checked.
 
 ## Development
+
+With Python 3.15, uv 0.13.7 or later (`pyproject.toml`) and shellcheck, and for the TypeScript tests that install for real, Node.js and npm:
 
 ```bash
 uv sync
@@ -181,13 +194,16 @@ uv run ruff format --check .
 uv run ruff check .
 uv run pyright
 uv run pytest
+shellcheck bootstrap.sh
 ```
 
-The tests stand in for GitHub's token service and invarith's server. Eight of them install small packages built in the test, for real: wheels with uv; for a TypeScript project, npm packages with the npm beside the `node` on the PATH, which they skip without one; for a small Java project and a small Kotlin one, the Java tools' jars; and for a small C# project and a small Go module, the C# and the Go tools' archives, unpacked; the Java, C# and Go ones with a stand-in CLI whose setup and check record how they were run, so no project is built. CI runs them on the Node.js release invarith's TypeScript image holds.
+The tests stand in for GitHub's token service and invarith's server. Some of them install small packages built in the test, for real, which they skip without `uv` on the PATH: wheels with uv; for a TypeScript project, npm packages with the npm beside the `node` on the PATH, which they skip without one too; for a small Java project and a small Kotlin one, the Java tools' jars; and for a small C# project and a small Go module, the C# and the Go tools' archives, unpacked; the Java, C# and Go ones with a stand-in CLI whose setup and check record how they were run, so no project is built. Two of them check that a package pinned with another hash or integrity isn't installed. CI runs them with the uv `bootstrap.sh` pins, which `setup-uv`'s `version` names in each workflow, and on the Node.js release invarith's TypeScript image holds. It sets `INVARITH_TESTS_REQUIRE_TOOLS` to `1`, under which a test that installs for real fails, rather than skips, without `uv`, or for a TypeScript project, `node` and `npm`, and fails where the `uv` on the PATH isn't the one `bootstrap.sh` pins, whatever installed it. `tests/test_workflows.py` checks that each workflow's `setup-uv` names that uv, and that CI sets the variable.
+
+CI also runs `bootstrap.sh` for real on x86_64 and arm64 runners (the `bootstrap` job in `.github/workflows/ci.yml`): it fetches uv, checks it, and has it run `bootstrap.py`, as for a pull request from a fork, which exits before asking for a token or installing anything.
 
 ### Rules and updates
 
-`.github/rulesets/action-main.json` defines the ruleset "CI must pass on main": a pull request can merge into `main` only once the `All jobs passed` check from GitHub Actions has succeeded. That job needs every other CI job, so adding or renaming a job doesn't change the ruleset. The org ruleset "Default branches" covers the rest of the default branch's protection. It's applied once, with:
+`.github/rulesets/action-main.json` defines the ruleset "CI must pass on main": a pull request can merge into `main` only once the `All jobs passed` check from GitHub Actions has succeeded, and no one can bypass it. The pull request's branch needn't be up to date with `main`. That job needs every other CI job, so adding or renaming a job doesn't change the ruleset; but a new job counts only once it's added to the `needs:` of `all-jobs-passed` in `.github/workflows/ci.yml`, which nothing checks. The org ruleset "Default branches" covers the rest of the default branch's protection. It's applied once, with:
 
 ```bash
 gh api -X POST repos/invarith/action/rulesets --input .github/rulesets/action-main.json
@@ -199,7 +215,7 @@ After that, with the ruleset's ID from `gh api repos/invarith/action/rulesets`:
 gh api -X PUT repos/invarith/action/rulesets/<id> --input .github/rulesets/action-main.json
 ```
 
-Dependabot updates the actions CI uses, weekly (`.github/dependabot.yml`). uv's version and checksums in `bootstrap.sh` change by hand.
+Dependabot updates the actions every workflow uses, CI's and the release workflow's, weekly (`.github/dependabot.yml`). The rest changes by hand: uv's version and checksums in `bootstrap.sh`, and with them its version in each workflow's `setup-uv` and the floor of `pyproject.toml`'s `required-version`, which `tests/test_workflows.py` checks against it; the Python release, `--python 3.15` in `bootstrap.sh` and `.github/workflows/release.yml` and `requires-python` in `pyproject.toml`; the development tools `uv.lock` pins; and the Node.js release CI sets up, `node-version` in `.github/workflows/ci.yml`, which follows the one invarith/backend's `adapters/typescript/image/Dockerfile` holds.
 
 ## Licence
 
