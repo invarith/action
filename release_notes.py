@@ -4,6 +4,9 @@ D56). The release workflow runs it on a push to `main`:
 
 - `release_notes.py version` prints the version `release/invarith.json` names, or
   nothing if there's no `release/`, and fails if it isn't `X.Y.Z`;
+- `release_notes.py untagged` prints that version too, but nothing if the repository
+  has its tag, `vX.Y.Z`, and fails if its tags can't be listed, so the release
+  workflow stops rather than tag a version again;
 - `release_notes.py notes` prints the release's notes: invarith's packages with their
   SHA-256s, and the third-party packages pinned for the CLI and the runtimes, the
   TypeScript runtime's from its npm lockfile, if the release holds it.
@@ -11,11 +14,14 @@ D56). The release workflow runs it on a push to `main`:
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import cast
 
 RELEASE = Path(__file__).resolve().parent / "release"
+# The repository whose tags `untagged` lists: this checkout's remote.
+REMOTE = "origin"
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
 # A pinned requirement as `uv export` writes it: its name and version, at the start
@@ -25,6 +31,10 @@ _PINNED = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)", re.MULTILINE)
 
 class NotARelease(Exception):
     """`release/` doesn't name a release. The message says why."""
+
+
+class TagsUnknown(Exception):
+    """The repository's tags couldn't be listed. The message says why."""
 
 
 def version(directory: Path | None = None) -> str | None:
@@ -137,17 +147,59 @@ def _locked(lock: Path) -> list[tuple[str, str, str]]:
     return sorted(found)
 
 
+def untagged(directory: Path | None = None, remote: str | None = None) -> str | None:
+    """The version `release/invarith.json` names, if `remote` has no tag `vX.Y.Z` for
+    it; None without `release/`, or with the tag. `git ls-remote --exit-code` exits 2
+    for a tag that isn't there, and any other failure, such as the remote not
+    answering, raises `TagsUnknown`, rather than be taken for a tag that isn't."""
+    at = version(directory)
+    if at is None:
+        return None
+    listed = subprocess.run(
+        [
+            "git",
+            "ls-remote",
+            "--exit-code",
+            "--tags",
+            remote or REMOTE,
+            f"refs/tags/v{at}",
+        ],
+        cwd=Path(__file__).resolve().parent,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if listed.returncode == 0:
+        return None
+    if listed.returncode == 2:
+        return at
+    raise TagsUnknown(
+        f"The tags couldn't be listed: git ls-remote exited {listed.returncode}."
+    )
+
+
 def main(argv: list[str]) -> int:
     try:
         match argv:
             case ["version"]:
                 print(version() or "")
+            case ["untagged"]:
+                at = version()
+                found = untagged()
+                if at is None:
+                    print("This commit names no release.", file=sys.stderr)
+                elif found is None:
+                    print(f"v{at} is tagged already.", file=sys.stderr)
+                print(found or "")
             case ["notes"]:
                 print(notes(), end="")
             case _:
-                print("Usage: release_notes.py version | notes", file=sys.stderr)
+                print(
+                    "Usage: release_notes.py version | untagged | notes",
+                    file=sys.stderr,
+                )
                 return 2
-    except NotARelease as error:
+    except (NotARelease, TagsUnknown) as error:
         print(error, file=sys.stderr)
         return 1
     return 0

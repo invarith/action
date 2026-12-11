@@ -30,17 +30,13 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
+      # release_notes.py untagged prints nothing where the commit names no release or
+      # its tag exists, saying which, and fails where the tags can't be listed.
       - id: version
         name: Finds the version release/ names, if it has no tag yet
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          version="$(uv run --no-project --python 3.15 release_notes.py version)"
-          if [ -z "$version" ]; then
-            echo "This commit names no release."
-          elif gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" > /dev/null 2>&1; then
-            echo "v$version is tagged already."
-          else
+          version="$(uv run --no-project --python 3.15 release_notes.py untagged)"
+          if [ -n "$version" ]; then
             echo "version=$version" >> "$GITHUB_OUTPUT"
           fi
 

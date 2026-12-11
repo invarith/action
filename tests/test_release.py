@@ -4,6 +4,7 @@ and notes the release workflow takes from them (release_notes.py)."""
 import io
 import json
 import re
+import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 
 import bootstrap
 import release_notes
-from release_notes import NotARelease, notes, version
+from release_notes import NotARelease, TagsUnknown, notes, untagged, version
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 
@@ -236,6 +237,53 @@ def test_no_release(tmp_path: Path) -> None:
         notes(tmp_path / "release")
 
 
+def tagged_repository(tmp_path: Path, *tags: str) -> str:
+    """A repository with one commit and these tags, to list as the remote."""
+    repository = tmp_path / "remote"
+    repository.mkdir()
+
+    def git(*arguments: str) -> None:
+        subprocess.run(
+            ["git", *arguments], cwd=repository, check=True, capture_output=True
+        )
+
+    git("init", "--quiet")
+    git(
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "one",
+    )
+    for tag in tags:
+        git("tag", tag)
+    return str(repository)
+
+
+def test_an_untagged_version(release: Path, tmp_path: Path) -> None:
+    """The release workflow tags a version the repository has no tag for."""
+    assert untagged(release, tagged_repository(tmp_path, "v0.5.0")) == "0.6.0"
+
+
+def test_a_tagged_version(release: Path, tmp_path: Path) -> None:
+    assert untagged(release, tagged_repository(tmp_path, "v0.6.0")) is None
+
+
+def test_no_release_is_untagged_by_nothing(tmp_path: Path) -> None:
+    assert untagged(tmp_path / "release", str(tmp_path / "nowhere")) is None
+
+
+def test_tags_that_can_t_be_listed(release: Path, tmp_path: Path) -> None:
+    """A remote that doesn't answer, as on a network error, isn't taken for one with
+    no tag, which would release the version again."""
+    with pytest.raises(TagsUnknown, match=r"git ls-remote exited 128"):
+        untagged(release, str(tmp_path / "nowhere"))
+
+
 @pytest.mark.parametrize("given", ["v0.6.0", "0.6", "0.6.0-rc1", 6])
 def test_a_version_that_isn_t_x_y_z(release: Path, given: object) -> None:
     named = release / "invarith.json"
@@ -319,7 +367,10 @@ def test_the_notes_with_the_go_tools(release: Path) -> None:
 
 
 def test_the_command(
-    release: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    release: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr(release_notes, "RELEASE", release)
     out = io.StringIO()
@@ -328,4 +379,10 @@ def test_the_command(
     assert out.getvalue() == "0.6.0\n"
     assert release_notes.main(["notes"]) == 0
     assert capsys.readouterr().out.startswith("invarith/action v0.6.0")
+    monkeypatch.setattr(release_notes, "REMOTE", str(tmp_path / "nowhere"))
+    assert release_notes.main(["untagged"]) == 1
+    assert "git ls-remote exited 128" in capsys.readouterr().err
+    monkeypatch.setattr(release_notes, "REMOTE", tagged_repository(tmp_path, "v0.6.0"))
+    assert release_notes.main(["untagged"]) == 0
+    assert capsys.readouterr() == ("\n", "v0.6.0 is tagged already.\n")
     assert release_notes.main(["publish"]) == 2
