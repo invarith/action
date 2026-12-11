@@ -13,17 +13,21 @@ stands in for invarith's, recording how its setup and its check were run, so no 
 C# or Go project is built."""
 
 import base64
+import gc
 import hashlib
 import io
 import json
 import os
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tarfile
 import threading
 import time
+import warnings
 import zipfile
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -768,6 +772,113 @@ def test_the_server_refuses(tmp_path: Path, given: Release) -> None:
     )
 
 
+REQUEST = "a" * 32
+
+
+@pytest.mark.parametrize(
+    ("body", "headers", "shown"),
+    [
+        (
+            {"message": "Something broke.", "request_id": REQUEST},
+            {},
+            f": Something broke. (request ID {REQUEST})",
+        ),
+        (
+            {"message": "Something broke."},
+            {"x-request-id": REQUEST},
+            f": Something broke. (request ID {REQUEST})",
+        ),
+        ({"request_id": REQUEST}, {}, f" (request ID {REQUEST})"),
+        (
+            {"message": "Something broke.", "request_id": "proxy-123"},
+            {},
+            ": Something broke.",
+        ),
+        (
+            {"message": "Something broke.", "request_id": "a" * 33},
+            {},
+            ": Something broke.",
+        ),
+        (
+            {"message": "Something broke.", "request_id": REQUEST + "\n"},
+            {},
+            ": Something broke.",
+        ),
+        (
+            {"message": "Something broke.", "request_id": "A" * 32},
+            {},
+            ": Something broke.",
+        ),
+        (
+            {"message": "Something broke.", "request_id": "g" * 32},
+            {},
+            ": Something broke.",
+        ),
+    ],
+    ids=[
+        "the body's",
+        "the header's",
+        "with no message",
+        "not the server's",
+        "too long",
+        "with a line break",
+        "uppercase",
+        "not hexadecimal",
+    ],
+)
+def test_the_server_s_refusal_names_its_request(
+    tmp_path: Path,
+    given: Release,
+    body: dict[str, object],
+    headers: dict[str, str],
+    shown: str,
+) -> None:
+    """The request's ID, which matches its entries in the server's logs, follows the
+    message, from the answer's header or else its body, where it's in the server's
+    form, so the person can quote it."""
+    network = Network(given)
+    network.answers[f"{SERVER}/v1/releases/{VERSION}"] = Answer(
+        500, json.dumps({"error": "internal", **body}).encode(), headers
+    )
+    code, said = bootstrapped(environment(tmp_path, given), network, Commands())
+    assert code == 2
+    assert said == (
+        f"::error title=invarith::invarith's server answered 500 for release 0.6.0"
+        f"{shown}\n"
+    )
+
+
+@pytest.mark.parametrize("files", [None, 5, "x"])
+def test_an_answer_that_lists_no_files(
+    tmp_path: Path, given: Release, files: object
+) -> None:
+    """A release's answer whose files aren't a list stops the step, saying so, with
+    the request's ID, rather than end it in a traceback."""
+    network = Network(given)
+    network.answers[f"{SERVER}/v1/releases/{VERSION}"] = Answer(
+        200, json.dumps({"files": files}).encode(), {"x-request-id": REQUEST}
+    )
+    code, said = bootstrapped(environment(tmp_path, given), network, Commands())
+    assert code == 2
+    assert said == (
+        "::error title=invarith::invarith's server listed no files for release "
+        f"0.6.0. (request ID {REQUEST})\n"
+    )
+
+
+def test_a_package_not_offered_names_the_request(
+    tmp_path: Path, given: Release
+) -> None:
+    """After a 200, whose body has no request ID, the header's names the request."""
+    network = Network(given)
+    network.answers[f"{SERVER}/v1/releases/{VERSION}"] = Answer(
+        200, json.dumps({"files": []}).encode(), {"x-request-id": REQUEST}
+    )
+    code, said = bootstrapped(environment(tmp_path, given), network, Commands())
+    assert code == 2
+    assert re.search(rf"doesn't offer \S+\. \(request ID {REQUEST}\)\n\Z", said)
+
+
 def test_a_package_the_server_doesn_t_offer(tmp_path: Path, given: Release) -> None:
     named = given.action / "release" / "invarith.json"
     found = json.loads(named.read_text())
@@ -845,7 +956,7 @@ def test_what_it_installs_and_runs(tmp_path: Path, given: Release) -> None:
     runtime = next(str(packages / n) for n in given.packages if "runtime" in n)
     tools = str(home / "tools")
     assert [command for command, _ in commands.run] == [
-        ["uv", "venv", "--no-config", "--python", "3.15", str(home / "cli")],
+        ["uv", "venv", "--no-config", "--clear", "--python", "3.15", str(home / "cli")],
         [
             "uv",
             "pip",
@@ -2683,6 +2794,80 @@ def test_a_go_tools_archive_that_can_t_be_unpacked(
     assert f"{GO_TOOLS} holds harness.go.link, which isn't a file" in said
 
 
+# Answers that can't be read, over HTTP on this machine
+
+
+class Unreadable(BaseHTTPRequestHandler):
+    """Answers the client can't read in full, as the path asks: a body, or an error
+    status's body, that closes the connection short of its Content-Length, or one
+    that resets it there, or a status line that isn't HTTP."""
+
+    def do_GET(self) -> None:
+        if self.path == "/not-http":
+            self.wfile.write(b"NOT HTTP\r\n\r\n")
+            return
+        self.send_response(503 if self.path == "/error-cut-short" else 200)
+        self.send_header("Content-Length", "100")
+        self.end_headers()
+        self.wfile.write(b"0123456789")
+        if self.path == "/reset":
+            # Closing with a zero linger sends a reset, not the end of the stream.
+            linger = struct.pack("ii", 1, 0)
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+            self.connection.close()
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/cut-short", "/reset", "/not-http"],
+    ids=["a body cut short", "a body reset", "not HTTP"],
+)
+def test_an_answer_that_can_t_be_read_stops_the_step(path: str) -> None:
+    """As a server that can't be reached does, so the step exits with 2 and says why,
+    rather than with 1, a failed claim's code, and a traceback. http.client raises
+    the first and the last as its own exceptions, which aren't OSErrors, and the
+    server was reached for each."""
+    with (
+        serving(Unreadable) as address,
+        pytest.raises(bootstrap.Stop, match=r"127\.0\.0\.1's answer couldn't be read"),
+    ):
+        bootstrap.fetch(f"{address}{path}", {})
+
+
+def test_an_error_status_whose_body_can_t_be_read() -> None:
+    """Its status is given, with no body, so the caller says what the status means;
+    and the answer is closed, not left to the garbage collector."""
+    with (
+        serving(Unreadable) as address,
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always", ResourceWarning)
+        answer = bootstrap.fetch(f"{address}/error-cut-short", {})
+        gc.collect()
+    assert (answer.status, answer.body) == (503, b"")
+    assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "files/runtime.whl?X-Goog-Signature=secret",
+        "https://a..b/runtime.whl?X-Goog-Signature=secret",
+        "https://invarith.example:port/runtime.whl?X-Goog-Signature=secret",
+    ],
+    ids=["no scheme", "a host IDNA can't encode", "a port that isn't a number"],
+)
+def test_an_address_that_isn_t_valid_stops_the_step(url: str) -> None:
+    """Without asking anyone, and naming only the host, since the address can be a
+    signed download link, which is never printed."""
+    with pytest.raises(bootstrap.Stop, match="address isn't valid") as stopped:
+        bootstrap.fetch(url, {})
+    assert "secret" not in str(stopped.value)
+
+
 # For real: uv, and a stand-in for the Run API on this machine
 
 
@@ -2727,10 +2912,8 @@ class Served(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def served_release(given: Release) -> Generator[str]:
-    """The stand-in for GitHub's token service and invarith's server, serving the
-    release, at the address it gives."""
-    handler = type("Handler", (Served,), {"release": given})
+def serving(handler: type[BaseHTTPRequestHandler]) -> Generator[str]:
+    """A server on this machine, answering with `handler`, at the address it gives."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -2738,6 +2921,15 @@ def served_release(given: Release) -> Generator[str]:
         yield f"http://127.0.0.1:{server.server_address[1]}"
     finally:
         server.shutdown()
+        server.server_close()
+
+
+@contextmanager
+def served_release(given: Release) -> Generator[str]:
+    """The stand-in for GitHub's token service and invarith's server, serving the
+    release, at the address it gives."""
+    with serving(type("Handler", (Served,), {"release": given})) as address:
+        yield address
 
 
 @pytest.fixture
@@ -2847,6 +3039,76 @@ def test_the_tools_installed_and_checked(
     site = next((home / "cli" / "lib").glob("python*/site-packages"))
     assert (site / "pinned_dep").is_dir()
     assert (site / "invarith_core").is_dir()
+
+
+@pytest.mark.parametrize("language", ["python", "typescript", "java", "csharp", "go"])
+def test_a_second_run_in_the_job(tmp_path: Path, given: Release, language: str) -> None:
+    """A job can run the action again, on the same runner, as one that checks two
+    projects does: the second run installs over what the first left under
+    $RUNNER_TEMP/invarith, each language's runtime or tools included, and runs the
+    check too."""
+    with_language = {
+        "typescript": with_typescript,
+        "java": with_java,
+        "csharp": with_csharp,
+        "go": with_go,
+    }.get(language)
+    if with_language is not None:
+        given = with_language(given, tmp_path)
+    with served_release(given) as address:
+        if language == "typescript":
+            variables = typescript_for_real(tmp_path, given, address)
+        else:
+            variables = for_real(tmp_path, given, address)
+        if language == "java":
+            variables["INVARITH_PROJECT"] = str(java_project(tmp_path, "gradle"))
+            jdk = job_bin(tmp_path / "jdk", "java", "javac")
+            variables["INVARITH_JAVA"] = str(jdk / "java")
+        elif language == "csharp":
+            variables["INVARITH_PROJECT"] = str(csharp_project(tmp_path, "project"))
+            variables["INVARITH_DOTNET"] = str(
+                job_bin(tmp_path / "sdk", "dotnet") / "dotnet"
+            )
+        elif language == "go":
+            variables["INVARITH_PROJECT"] = str(go_project(tmp_path, "module"))
+            variables["INVARITH_GO"] = str(job_bin(tmp_path / "sdk", "go") / "go")
+        records: list[dict[str, Any]] = []
+        for run in ("first", "second"):
+            out = io.StringIO()
+            code = bootstrap.main(variables, out=out)
+            assert code == 1, f"the {run} run: {out.getvalue()}"
+            assert "::warning" not in out.getvalue(), f"the {run} run"
+            recorded = sorted(tmp_path.glob("record.json*"))
+            records.append({p.name: json.loads(p.read_text()) for p in recorded})
+            for path in recorded:
+                path.unlink()
+    # The second run's setup and check were run as the first's were.
+    assert records[0] == records[1]
+
+
+@pytest.mark.parametrize("language", ["csharp", "go"])
+def test_a_second_run_leaves_nothing_of_the_first(
+    tmp_path: Path, given: Release, language: str
+) -> None:
+    """What an earlier run in the job left of the Python runtime, and of the C# or Go
+    tools, is removed before they're installed: uv would take the runtime as
+    installed without checking its files or the interpreter, and unpacking an archive
+    leaves the files an earlier release's held that this one doesn't."""
+    if language == "csharp":
+        given = with_csharp(given, tmp_path)
+        variables = csharp_job(tmp_path, given)
+    else:
+        given = with_go(given, tmp_path)
+        variables = go_job(tmp_path, given)
+    home = tmp_path / "runner" / "invarith"
+    left = [home / "tools" / "left.py", home / f"{language}-tools" / "left.txt"]
+    for path in left:
+        path.parent.mkdir(parents=True)
+        path.write_text("an earlier run's\n")
+    code, said = bootstrapped(variables, Network(given), Commands())
+    assert code == 0, said
+    assert [path for path in left if path.exists()] == []
+    assert (home / f"{language}-tools").is_dir()
 
 
 def test_a_pinned_package_with_another_hash_isn_t_installed(
