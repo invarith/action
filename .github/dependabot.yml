@@ -1,5 +1,6 @@
 # Dependabot version updates (invarith/backend's decision D12): the actions the
-# repository's CI uses. uv's version and checksums in bootstrap.sh change by hand.
+# repository's workflows use. uv's version and checksums in bootstrap.sh, the
+# development tools uv.lock pins, and CI's Node.js release change by hand.
 version: 2
 updates:
   - package-ecosystem: github-actions

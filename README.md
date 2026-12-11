@@ -171,9 +171,11 @@ invarith's release workflow writes the four files and attaches them to invarith'
    ```
 
 2. Open a pull request, "Release invarith X.Y.Z", and merge it once CI passes. CI checks the files (`tests/test_release.py`).
-3. On that push to `main`, the release workflow (`.github/workflows/release.yml`) tags `vX.Y.Z` and creates a GitHub release, whose notes list invarith's packages with their SHA-256s, and the pinned packages (`release_notes.py`).
+3. On that push to `main`, the release workflow (`.github/workflows/release.yml`) reads the version `release/invarith.json` names, with `release_notes.py version`, which fails on one that isn't `X.Y.Z`. Unless `vX.Y.Z` is tagged already, it tags it and creates a GitHub release, whose notes list invarith's packages with their SHA-256s, and the pinned packages (`release_notes.py notes`). A push to `main` whose `release/` names a version that's tagged already tags nothing, so a change to the action alone ships with the next release. The workflow doesn't wait for CI: the ruleset below is what keeps a pull request whose CI fails from merging. It runs one release at a time, and never cancels one in progress.
 
 ## Development
+
+With Python 3.15 and uv 0.13.7 or later (`pyproject.toml`):
 
 ```bash
 uv sync
@@ -181,13 +183,16 @@ uv run ruff format --check .
 uv run ruff check .
 uv run pyright
 uv run pytest
+shellcheck bootstrap.sh
 ```
 
-The tests stand in for GitHub's token service and invarith's server. Eight of them install small packages built in the test, for real: wheels with uv; for a TypeScript project, npm packages with the npm beside the `node` on the PATH, which they skip without one; for a small Java project and a small Kotlin one, the Java tools' jars; and for a small C# project and a small Go module, the C# and the Go tools' archives, unpacked; the Java, C# and Go ones with a stand-in CLI whose setup and check record how they were run, so no project is built. CI runs them on the Node.js release invarith's TypeScript image holds.
+The tests stand in for GitHub's token service and invarith's server. Some of them install small packages built in the test, for real, which they skip without `uv` on the PATH: wheels with uv; for a TypeScript project, npm packages with the npm beside the `node` on the PATH, which they skip without one too; for a small Java project and a small Kotlin one, the Java tools' jars; and for a small C# project and a small Go module, the C# and the Go tools' archives, unpacked; the Java, C# and Go ones with a stand-in CLI whose setup and check record how they were run, so no project is built. Two of them check that a package pinned with another hash or integrity isn't installed. CI runs them on the Node.js release invarith's TypeScript image holds.
+
+CI also runs `bootstrap.sh` for real on x86_64 and arm64 runners (the `bootstrap` job in `.github/workflows/ci.yml`): it fetches uv, checks it, and has it run `bootstrap.py`, as for a pull request from a fork, which exits before asking for a token.
 
 ### Rules and updates
 
-`.github/rulesets/action-main.json` defines the ruleset "CI must pass on main": a pull request can merge into `main` only once the `All jobs passed` check from GitHub Actions has succeeded. That job needs every other CI job, so adding or renaming a job doesn't change the ruleset. The org ruleset "Default branches" covers the rest of the default branch's protection. It's applied once, with:
+`.github/rulesets/action-main.json` defines the ruleset "CI must pass on main": a pull request can merge into `main` only once the `All jobs passed` check from GitHub Actions has succeeded, and no one can bypass it. The pull request's branch needn't be up to date with `main`. That job needs every other CI job, so adding or renaming a job doesn't change the ruleset. The org ruleset "Default branches" covers the rest of the default branch's protection. It's applied once, with:
 
 ```bash
 gh api -X POST repos/invarith/action/rulesets --input .github/rulesets/action-main.json
@@ -199,7 +204,7 @@ After that, with the ruleset's ID from `gh api repos/invarith/action/rulesets`:
 gh api -X PUT repos/invarith/action/rulesets/<id> --input .github/rulesets/action-main.json
 ```
 
-Dependabot updates the actions CI uses, weekly (`.github/dependabot.yml`). uv's version and checksums in `bootstrap.sh` change by hand.
+Dependabot updates the actions every workflow uses, CI's and the release workflow's, weekly (`.github/dependabot.yml`). The rest changes by hand: uv's version and checksums in `bootstrap.sh`, the development tools `uv.lock` pins, and the Node.js release CI sets up, which follows invarith's TypeScript image.
 
 ## Licence
 
