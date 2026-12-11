@@ -613,7 +613,7 @@ def test_the_server_is_https_or_this_machine(
             bootstrap.read_inputs(variables)
 
 
-@pytest.mark.parametrize("minutes", ["0", "-3", "soon"])
+@pytest.mark.parametrize("minutes", ["0", "-3", "soon", "nan", "inf", "1e999"])
 def test_minutes_above_0(tmp_path: Path, given: Release, minutes: str) -> None:
     variables = environment(tmp_path, given, INVARITH_MINUTES=minutes)
     with pytest.raises(bootstrap.Stop, match="minutes"):
