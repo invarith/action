@@ -100,6 +100,7 @@ import http.client
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -209,10 +210,18 @@ class Stop(Exception):
     """The step can't go on. The message says why, for the person."""
 
 
+# A request ID in the form invarith's server gives one: 32 lowercase hexadecimal
+# digits (its middleware's token_hex(16)). One in another form has nothing to find in
+# its logs, so it isn't shown.
+REQUEST_ID = re.compile(r"[0-9a-f]{32}")
+
+
 @dataclass(frozen=True)
 class Answer:
     status: int
     body: bytes
+    # By lowercase name.
+    headers: Mapping[str, str] = field(default_factory=dict[str, str])
 
     def json(self) -> dict[str, Any]:
         try:
@@ -307,9 +316,9 @@ def fetch(url: str, headers: Mapping[str, str]) -> Answer:
     except urllib.error.HTTPError as error:
         with error:
             try:
-                return Answer(error.code, error.read())
+                return Answer(error.code, error.read(), _lowercase(error.headers))
             except http.client.HTTPException, OSError:
-                return Answer(error.code, b"")
+                return Answer(error.code, b"", _lowercase(error.headers))
     except ValueError, http.client.InvalidURL:
         raise Stop(f"{host}'s address isn't valid") from None
     except (urllib.error.URLError, OSError) as error:
@@ -318,9 +327,15 @@ def fetch(url: str, headers: Mapping[str, str]) -> Answer:
         raise Stop(f"{host}'s answer couldn't be read: {_name(error)}") from None
     with response:
         try:
-            return Answer(response.status, response.read())
+            return Answer(
+                response.status, response.read(), _lowercase(response.headers)
+            )
         except (http.client.HTTPException, OSError) as error:
             raise Stop(f"{host}'s answer couldn't be read: {_name(error)}") from None
+
+
+def _lowercase(headers: Any) -> dict[str, str]:
+    return {str(name).lower(): str(value) for name, value in headers.items()}
 
 
 def run(
@@ -1005,6 +1020,17 @@ def files(release: Release, languages: Sequence[str]) -> dict[str, str]:
     return wanted
 
 
+def _request(answer: Answer, body: Mapping[str, object]) -> str:
+    """The request's ID, which matches its entries in the server's logs, for the
+    person to quote, as " (request ID <id>)": from the header the server's middleware
+    sets on every answer, or else from an error's body; or nothing, where neither is
+    in the server's form."""
+    for given in (answer.headers.get("x-request-id"), body.get("request_id")):
+        if isinstance(given, str) and REQUEST_ID.fullmatch(given):
+            return f" (request ID {given})"
+    return ""
+
+
 def release_links(
     server: str, version: str, wanted: Mapping[str, str], token: str, send: Fetch
 ) -> dict[str, str]:
@@ -1014,14 +1040,19 @@ def release_links(
         {"Authorization": f"Bearer {token}", "Accept": "application/json"},
     )
     body = answer.json()
+    request = _request(answer, body)
     if answer.status != 200:
         message = body.get("message")
         said = f": {message}" if isinstance(message, str) and message else ""
         raise Stop(
-            f"invarith's server answered {answer.status} for release {version}{said}"
+            f"invarith's server answered {answer.status} for release "
+            f"{version}{said}{request}"
         )
+    listed = body.get("files")
+    if not isinstance(listed, list):
+        raise Stop(f"invarith's server listed no files for release {version}.{request}")
     offered: dict[str, tuple[str, str]] = {}
-    for item in body.get("files", []):
+    for item in cast(list[object], listed):
         found = _fields(item)
         name, sha, url = found.get("name"), found.get("sha256"), found.get("url")
         if isinstance(name, str) and isinstance(sha, str) and isinstance(url, str):
@@ -1029,11 +1060,11 @@ def release_links(
     links: dict[str, str] = {}
     for name, sha in wanted.items():
         if name not in offered:
-            raise Stop(f"invarith's server doesn't offer {name}.")
+            raise Stop(f"invarith's server doesn't offer {name}.{request}")
         if offered[name][0] != sha:
             raise Stop(
                 f"invarith's server lists another SHA-256 for {name} than this "
-                "action release does."
+                f"action release does.{request}"
             )
         links[name] = offered[name][1]
     return links
