@@ -219,10 +219,16 @@ After that, with the ruleset's ID from `gh api repos/invarith/action/rulesets`:
 gh api -X PUT repos/invarith/action/rulesets/<id> --input .github/rulesets/action-main.json
 ```
 
-`.github/rulesets/action-tags.json` defines the ruleset "Release tags": no one can update or delete a tag matching `refs/tags/v*`, the release tags workflows pin the action to, and no one can bypass it. Creating a tag stays allowed, so the release workflow still tags each release. A release that's wrong is replaced with a new version, never by moving its tag. It's applied, and updated, as the first is, with its own file:
+`.github/rulesets/action-tags.json` defines the ruleset "Release tags": no one can update or delete a tag matching `refs/tags/v*`, the release tags workflows pin the action to, and no one can bypass it. Creating a tag stays allowed, so the release workflow still tags each release. A release that's wrong is replaced with a new version, never by moving its tag. It's applied once, with:
 
 ```bash
 gh api -X POST repos/invarith/action/rulesets --input .github/rulesets/action-tags.json
+```
+
+After that, with the ID of "Release tags" from `gh api repos/invarith/action/rulesets`:
+
+```bash
+gh api -X PUT repos/invarith/action/rulesets/<id> --input .github/rulesets/action-tags.json
 ```
 
 `tests/test_rulesets.py` checks what each ruleset protects.

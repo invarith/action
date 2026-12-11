@@ -30,6 +30,9 @@ def test_main_takes_only_what_passed_ci() -> None:
     assert main["enforcement"] == "active"
     assert main["bypass_actors"] == []
     assert main["conditions"]["ref_name"]["include"] == ["~DEFAULT_BRANCH"]
+    assert main["conditions"]["ref_name"]["exclude"] == []
     (checks,) = [r for r in main["rules"] if r["type"] == "required_status_checks"]
-    contexts = [c["context"] for c in checks["parameters"]["required_status_checks"]]
-    assert contexts == ["All jobs passed"]
+    # From GitHub Actions only (its app ID), so a commit status of the same name
+    # posted through the statuses API doesn't count.
+    required = checks["parameters"]["required_status_checks"]
+    assert required == [{"context": "All jobs passed", "integration_id": 15368}]
