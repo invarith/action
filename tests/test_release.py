@@ -3,8 +3,10 @@ and notes the release workflow takes from them (release_notes.py)."""
 
 import io
 import json
+import os
 import re
 import subprocess
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -237,14 +239,30 @@ def test_no_release(tmp_path: Path) -> None:
         notes(tmp_path / "release")
 
 
+# git with none of the machine's configuration, such as commit signing.
+ISOLATED_GIT = {
+    **os.environ,
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+
+def no_wait(seconds: float) -> None:
+    pass
+
+
 def tagged_repository(tmp_path: Path, *tags: str) -> str:
     """A repository with one commit and these tags, to list as the remote."""
     repository = tmp_path / "remote"
-    repository.mkdir()
+    repository.mkdir(parents=True)
 
     def git(*arguments: str) -> None:
         subprocess.run(
-            ["git", *arguments], cwd=repository, check=True, capture_output=True
+            ["git", *arguments],
+            cwd=repository,
+            check=True,
+            capture_output=True,
+            env=ISOLATED_GIT,
         )
 
     git("init", "--quiet")
@@ -279,9 +297,64 @@ def test_no_release_is_untagged_by_nothing(tmp_path: Path) -> None:
 
 def test_tags_that_can_t_be_listed(release: Path, tmp_path: Path) -> None:
     """A remote that doesn't answer, as on a network error, isn't taken for one with
-    no tag, which would release the version again."""
-    with pytest.raises(TagsUnknown, match=r"git ls-remote exited 128"):
-        untagged(release, str(tmp_path / "nowhere"))
+    no tag, which would release the version again. It's tried after each wait, and
+    the error gives what git said."""
+    waited: list[float] = []
+    with pytest.raises(TagsUnknown, match=r"git ls-remote exited 128: fatal: .+"):
+        untagged(release, str(tmp_path / "nowhere"), sleep=waited.append)
+    assert waited == list(release_notes.WAITS)
+
+
+def test_a_tag_whose_name_only_ends_like_the_version_s(
+    release: Path, tmp_path: Path
+) -> None:
+    """git ls-remote's pattern matches the end of a ref's name, so a tag named
+    x/refs/tags/v0.6.0 isn't taken for v0.6.0."""
+    remote = tagged_repository(tmp_path, "x/refs/tags/v0.6.0")
+    assert untagged(release, remote, sleep=no_wait) == "0.6.0"
+
+
+def listings(*outcomes: object) -> Callable[..., object]:
+    """A stand-in for subprocess.run that gives each outcome in turn: a
+    CompletedProcess, or an exception to raise."""
+    given = list(outcomes)
+
+    def run(command: list[str], **_: object) -> object:
+        outcome = given.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    return run
+
+
+def test_a_listing_that_fails_once_is_tried_again(
+    release: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed = subprocess.CompletedProcess([], 128, "", "fatal: unable to access\n")
+    tagged = subprocess.CompletedProcess([], 0, "abc\trefs/tags/v0.6.0\n", "")
+    monkeypatch.setattr(release_notes.subprocess, "run", listings(failed, tagged))
+    waited: list[float] = []
+    assert untagged(release, "origin", sleep=waited.append) is None
+    assert waited == [release_notes.WAITS[0]]
+
+
+def test_a_listing_that_never_answers(
+    release: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stalled = [subprocess.TimeoutExpired("git", 60)] * (len(release_notes.WAITS) + 1)
+    monkeypatch.setattr(release_notes.subprocess, "run", listings(*stalled))
+    with pytest.raises(TagsUnknown, match="didn't answer in 60 seconds"):
+        untagged(release, "origin", sleep=no_wait)
+
+
+def test_a_git_that_can_t_be_started(
+    release: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = FileNotFoundError(2, "No such file or directory", "git")
+    monkeypatch.setattr(release_notes.subprocess, "run", listings(missing))
+    with pytest.raises(TagsUnknown, match="No such file or directory"):
+        untagged(release, "origin", sleep=no_wait)
 
 
 @pytest.mark.parametrize("given", ["v0.6.0", "0.6", "0.6.0-rc1", 6])
@@ -379,10 +452,19 @@ def test_the_command(
     assert out.getvalue() == "0.6.0\n"
     assert release_notes.main(["notes"]) == 0
     assert capsys.readouterr().out.startswith("invarith/action v0.6.0")
+    monkeypatch.setattr(release_notes, "WAITS", ())
     monkeypatch.setattr(release_notes, "REMOTE", str(tmp_path / "nowhere"))
     assert release_notes.main(["untagged"]) == 1
     assert "git ls-remote exited 128" in capsys.readouterr().err
     monkeypatch.setattr(release_notes, "REMOTE", tagged_repository(tmp_path, "v0.6.0"))
     assert release_notes.main(["untagged"]) == 0
     assert capsys.readouterr() == ("\n", "v0.6.0 is tagged already.\n")
+    monkeypatch.setattr(
+        release_notes, "REMOTE", tagged_repository(tmp_path / "untagged")
+    )
+    assert release_notes.main(["untagged"]) == 0
+    assert capsys.readouterr() == ("0.6.0\n", "")
+    monkeypatch.setattr(release_notes, "RELEASE", tmp_path / "no-release")
+    assert release_notes.main(["untagged"]) == 0
+    assert capsys.readouterr() == ("\n", "This commit names no release.\n")
     assert release_notes.main(["publish"]) == 2
