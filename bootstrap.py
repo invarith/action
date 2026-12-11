@@ -1516,15 +1516,13 @@ def _job_path(environment: Mapping[str, str]) -> str:
 
 
 def _executable(given: str, path: str) -> str | None:
-    """An executable the job names: a name, found on `path`, or a path, made absolute
-    without following links, since a virtual environment's interpreter is one."""
-    if os.sep in given:
-        found: str | None = os.path.abspath(given)
-    else:
-        found = shutil.which(given, path=path)
+    """An executable the job names: a name, found on `path`, or a path. Either is
+    made absolute without following links, since a virtual environment's interpreter
+    is one, and a name may be found in a relative directory of `path`."""
+    found = given if os.sep in given else shutil.which(given, path=path)
     if found is None or not os.access(found, os.X_OK) or os.path.isdir(found):
         return None
-    return found
+    return os.path.abspath(found)
 
 
 def _event(environment: Mapping[str, str]) -> dict[str, Any]:
