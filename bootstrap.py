@@ -10,9 +10,10 @@ library only. In order:
 
 1. **Which event.** Under `pull_request_target`, it refuses to run: that event runs
    with the base repository's permissions, so it would run a fork's code with them. A
-   pull request from a fork exits here, with a notice, before asking for a token:
-   GitHub gives a fork's workflows none, and invarith's App posts a neutral check run
-   saying the pull request wasn't verified.
+   pull request from a fork, or one whose head repository GitHub no longer has,
+   exits here, with a notice, before asking for a token: GitHub gives a fork's
+   workflows none, and invarith's App posts a neutral check run saying the pull
+   request wasn't verified.
 2. **The release** this action release names, from `release/`: `invarith.json`, the
    invarith release's version and each package's SHA-256, and `cli.txt` and
    `runtime.txt`, the third-party packages the tools need, pinned with their hashes.
@@ -36,11 +37,14 @@ library only. In order:
    `dotnet`, and a Go project its `go`, if the workflow sets the `java`, `dotnet` or
    `go` input; left at its default, with none found, the language's tools
    aren't installed, with a warning, since the project's build files needn't mean
-   its claims are bound in that language, and the project needs an interpreter as
-   a Python project does. Each needs no interpreter if the `python` input is its
-   default and isn't found.
+   its claims are bound in that language. A project that needs another language's
+   runtime the step installs needs no interpreter if the `python` input is its
+   default and either none is found or the Python runtime can't be installed for it
+   (step 6); one that needs none needs an interpreter, as a Python project does, and
+   with none, the step stops, saying what it didn't find.
 4. **The job's OIDC token,** for invarith's audience, and with it, the Run API's
-   short-lived links to the release's packages (`GET /v1/releases/{version}`).
+   short-lived links to the release's packages (`GET /v1/releases/{version}`), of
+   which it keeps those of the packages the project needs.
 5. **The packages,** each downloaded and checked against the SHA-256 the release
    lists. One the Run API doesn't offer, or lists with another SHA-256, stops here.
 6. **The installs,** under `$RUNNER_TEMP/invarith`, never into the project's
@@ -50,10 +54,10 @@ library only. In order:
    - the Python harness runtime and its pinned packages in a directory of their own,
      for the project's interpreter, which `invarith check --tools` names;
    - for a TypeScript project, the TypeScript runtime's pinned packages in a
-     directory of their own, installed by the npm beside the project's Node.js from
-     the release's lockfile, with `npm ci --ignore-scripts`, and the runtime's
-     package unpacked beside them, in `node_modules/@invarith/runtime`, which
-     `invarith check --typescript-tools` names;
+     directory of their own, which `invarith check --typescript-tools` names,
+     installed by the npm beside the project's Node.js, or else the job's, from the
+     release's lockfile, with `npm ci --ignore-scripts`, and the runtime's package
+     unpacked beside them, in `node_modules/@invarith/runtime`;
    - for a Java project, the Java tools' jars in a directory of their own, as
      `runtime.jar` and `maven-extension.jar`, which `invarith check --java-tools`
      names. Then `invarith setup --language java --in-place` asks the project's own
@@ -86,19 +90,19 @@ library only. In order:
 7. **`invarith check`,** with the project, its interpreter, Node.js, JDK and
    `dotnet`, the runtimes' directories, the Java classpath, the C# build's record,
    the Go modules' record, with the project's `go` first on the PATH, and the run's
-   time, on the job's own
-   PATH, which bootstrap.sh keeps, since uv puts its own Python first on the PATH of
-   what it runs. Its exit code is the step's.
+   time, on the job's own PATH, which bootstrap.sh hands on as INVARITH_JOB_PATH. Its
+   exit code is the step's.
 
-This script finds the executables the inputs name on that PATH too, for the same
-reason. bootstrap.sh hands it the python input as the workflow gave it, so it can tell
-the input left at its default from one the workflow set.
+This script finds the executables the inputs name on that PATH too. bootstrap.sh hands
+it the python input as the workflow gave it, so it can tell the input left at its
+default, or set to `python`, which is the default, from any other the workflow set.
 
 A token, and a download link, is never printed. Nothing it runs but `invarith check`,
 which signs in with them, is given the job's means of asking for OIDC tokens. That
 keeps them from what reads its own environment: a process the runner's user runs
 could still read them from this script's, or the step's shell's, through /proc. It
-exits with 2 when the tools can't be had, with why.
+exits with 2, saying why, wherever it stops before the check, and with 0 on a pull
+request it doesn't verify (step 1).
 """
 
 import hashlib
@@ -1633,8 +1637,7 @@ def _for_uv(environment: Mapping[str, str]) -> dict[str, str]:
 
 
 def _job_path(environment: Mapping[str, str]) -> str:
-    """The job's own PATH, which bootstrap.sh keeps, since uv puts its own Python
-    first on the PATH of what it runs."""
+    """The job's own PATH, which bootstrap.sh hands on as INVARITH_JOB_PATH."""
     return environment.get("INVARITH_JOB_PATH") or environment.get("PATH", "")
 
 
