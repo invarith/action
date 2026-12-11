@@ -6,7 +6,8 @@
 #
 # uv's version and checksums are from uv's GitHub releases, `uv-<target>.tar.gz.sha256`
 # beside each archive. Dependabot doesn't update them: they change by hand, with
-# UV_VERSION.
+# UV_VERSION, and with them the `version` each workflow's setup-uv names and
+# pyproject.toml's required-version, which tests/test_workflows.py checks.
 set -euo pipefail
 
 UV_VERSION=0.13.7

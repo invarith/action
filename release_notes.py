@@ -6,20 +6,24 @@ D56). The release workflow runs it once CI has passed on a push to `main`:
   `release/invarith.json`, at or before the one checked out: the release's commit,
   which the workflow tags, rather than a later one holding other changes; or
   nothing if none did;
-- `release_notes.py version` prints the version `release/invarith.json` names, or
-  nothing if there's no `release/`, and fails if it isn't `X.Y.Z`;
-- `release_notes.py untagged` prints that version too, but nothing if the repository
-  has its tag, `vX.Y.Z`, and fails if its tags can't be listed, so the release
-  workflow stops rather than tag a version again;
+- `release_notes.py untagged` prints the version `release/invarith.json` names, but
+  nothing if there's no `release/`, or if the repository has its tag, `vX.Y.Z`. It
+  fails if the version isn't `X.Y.Z`, or if the tags can't be listed, after
+  `ATTEMPTS` tries, so the release workflow stops rather than tag a version again;
 - `release_notes.py notes` prints the release's notes: invarith's packages with their
   SHA-256s, and the third-party packages pinned for the CLI and the runtimes, the
   TypeScript runtime's from its npm lockfile, if the release holds it.
+
+`release_notes.py version` prints the version alone, for a person checking
+`release/`; the workflow doesn't run it.
 """
 
 import json
 import re
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -27,6 +31,9 @@ ROOT = Path(__file__).resolve().parent
 RELEASE = ROOT / "release"
 # The repository whose tags `untagged` lists: this checkout's remote.
 REMOTE = "origin"
+# How long `untagged` waits for the tags each time, in seconds, and between tries.
+LISTING_TIMEOUT = 60
+WAITS: tuple[float, ...] = (5, 15)
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
 # A pinned requirement as `uv export` writes it: its name and version, at the start
@@ -152,35 +159,49 @@ def _locked(lock: Path) -> list[tuple[str, str, str]]:
     return sorted(found)
 
 
-def untagged(directory: Path | None = None, remote: str | None = None) -> str | None:
+def untagged(
+    directory: Path | None = None,
+    remote: str | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str | None:
     """The version `release/invarith.json` names, if `remote` has no tag `vX.Y.Z` for
-    it; None without `release/`, or with the tag. `git ls-remote --exit-code` exits 2
-    for a tag that isn't there, and any other failure, such as the remote not
-    answering, raises `TagsUnknown`, rather than be taken for a tag that isn't."""
+    it; None without `release/`, or with the tag. The tags are listed with
+    `git ls-remote`, tried again after each of `WAITS` where it fails, and where every
+    try fails, as when the remote doesn't answer, it raises `TagsUnknown`, rather
+    than take that for a tag that isn't there."""
     at = version(directory)
     if at is None:
         return None
-    listed = subprocess.run(
-        [
-            "git",
-            "ls-remote",
-            "--exit-code",
-            "--tags",
-            remote or REMOTE,
-            f"refs/tags/v{at}",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if listed.returncode == 0:
-        return None
-    if listed.returncode == 2:
-        return at
-    raise TagsUnknown(
-        f"The tags couldn't be listed: git ls-remote exited {listed.returncode}."
-    )
+    wanted = f"refs/tags/v{at}"
+    failure = ""
+    for wait in (*WAITS, None):
+        try:
+            listed = subprocess.run(
+                ["git", "ls-remote", "--tags", remote or REMOTE, wanted],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=LISTING_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            failure = f"git ls-remote didn't answer in {LISTING_TIMEOUT} seconds"
+        except OSError as error:
+            raise TagsUnknown(f"The tags couldn't be listed: {error}.") from None
+        else:
+            if listed.returncode == 0:
+                # A pattern matches the end of a ref's name, so only the whole name
+                # counts: refs/tags/x/refs/tags/v0.6.0 isn't v0.6.0.
+                refs = {line.split("\t", 1)[-1] for line in listed.stdout.splitlines()}
+                return None if wanted in refs else at
+            # git's first line says what failed, such as "fatal: unable to access".
+            said = listed.stderr.strip().splitlines()
+            failure = f"git ls-remote exited {listed.returncode}" + (
+                f": {said[0].rstrip('.')}" if said else ""
+            )
+        if wait is not None:
+            sleep(wait)
+    raise TagsUnknown(f"The tags couldn't be listed: {failure}.")
 
 
 def release_commit(at: str = "HEAD", repository: Path | None = None) -> str | None:

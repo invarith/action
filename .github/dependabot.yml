@@ -1,7 +1,9 @@
 # Dependabot version updates (invarith/backend's decision D12): the actions the
-# repository's workflows use. uv's version and checksums in bootstrap.sh, the Python
-# release bootstrap.sh, release.yml and pyproject.toml pin, the development tools
-# uv.lock pins, and CI's Node.js release change by hand.
+# repository's workflows use, but not their inputs. uv's version and checksums in
+# bootstrap.sh, with the uv version each workflow's setup-uv names and
+# pyproject.toml's required-version, the Python release bootstrap.sh, release.yml
+# and pyproject.toml pin, the development tools uv.lock pins, and CI's Node.js
+# release change by hand.
 version: 2
 updates:
   - package-ecosystem: github-actions

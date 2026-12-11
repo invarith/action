@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -2667,12 +2668,25 @@ def served(given: Release) -> Iterator[str]:
 REQUIRE_TOOLS = "INVARITH_TESTS_REQUIRE_TOOLS"
 
 
+def required() -> bool:
+    """Whether `REQUIRE_TOOLS` is `1`, as CI sets it."""
+    return os.environ.get(REQUIRE_TOOLS) == "1"
+
+
 def missing(reason: str) -> NoReturn:
     """Skip a test whose tools aren't on the PATH, or fail it where `REQUIRE_TOOLS`
     is set."""
-    if os.environ.get(REQUIRE_TOOLS):
+    if required():
         pytest.fail(f"{reason}, and {REQUIRE_TOOLS} is set")
     pytest.skip(reason)
+
+
+def pinned_uv() -> str:
+    """The uv version bootstrap.sh pins, which every customer's job installs with."""
+    script = (Path(bootstrap.__file__).resolve().parent / "bootstrap.sh").read_text()
+    found = re.search(r"^UV_VERSION=(\S+)$", script, re.MULTILINE)
+    assert found is not None
+    return found[1]
 
 
 def test_a_missing_tool_skips_a_test_unless_ci_requires_it(
@@ -2681,15 +2695,28 @@ def test_a_missing_tool_skips_a_test_unless_ci_requires_it(
     monkeypatch.delenv(REQUIRE_TOOLS, raising=False)
     with pytest.raises(pytest.skip.Exception):
         missing("uv isn't on the PATH")
-    monkeypatch.setenv(REQUIRE_TOOLS, "1")
-    with pytest.raises(pytest.fail.Exception, match="INVARITH_TESTS_REQUIRE_TOOLS"):
+    monkeypatch.setenv(REQUIRE_TOOLS, "0")
+    with pytest.raises(pytest.skip.Exception):
         missing("uv isn't on the PATH")
+    monkeypatch.setenv(REQUIRE_TOOLS, "1")
+    # A skip raised here would skip this test, not fail it, so any outcome is caught.
+    with pytest.raises(BaseException, match="INVARITH_TESTS_REQUIRE_TOOLS") as raised:
+        missing("uv isn't on the PATH")
+    assert raised.type is pytest.fail.Exception
 
 
 def for_real(tmp_path: Path, given: Release, address: str) -> dict[str, str]:
     uv = shutil.which("uv")
     if uv is None:
         missing("uv isn't on the PATH")
+    if required():
+        # In CI, the tests install with the uv customers' jobs do, whatever
+        # setup-uv's inputs do.
+        said = subprocess.run(
+            [uv, "--version"], capture_output=True, text=True, check=True
+        ).stdout.split()
+        if said[1:2] != [pinned_uv()]:
+            pytest.fail(f"uv on the PATH is {' '.join(said)}, not {pinned_uv()}")
     return environment(
         tmp_path,
         given,
@@ -2764,6 +2791,49 @@ def typescript_for_real(tmp_path: Path, given: Release, address: str) -> dict[st
     variables = for_real(tmp_path, given, address)
     variables["INVARITH_PROJECT"] = str(typescript_project(tmp_path))
     return variables
+
+
+def found_nowhere(name: str, *rest: object) -> None:
+    """A stand-in for shutil.which on a PATH that has nothing."""
+
+
+@pytest.mark.parametrize("helper", ["for_real", "typescript_for_real"])
+def test_a_real_install_s_test_fails_without_its_tools_where_ci_requires_them(
+    tmp_path: Path, given: Release, monkeypatch: pytest.MonkeyPatch, helper: str
+) -> None:
+    """Without uv, or node and npm, on the PATH, the helpers every real install's
+    test goes through skip it, and fail it where CI sets `REQUIRE_TOOLS`."""
+    set_up = {"for_real": for_real, "typescript_for_real": typescript_for_real}[helper]
+    monkeypatch.setattr(shutil, "which", found_nowhere)
+    monkeypatch.delenv(REQUIRE_TOOLS, raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        set_up(tmp_path, given, "http://127.0.0.1:1")
+    monkeypatch.setenv(REQUIRE_TOOLS, "1")
+    # A skip raised here would skip this test, not fail it, so any outcome is caught.
+    with pytest.raises(BaseException, match="on the PATH") as raised:
+        set_up(tmp_path, given, "http://127.0.0.1:1")
+    assert raised.type is pytest.fail.Exception
+
+
+def test_a_real_install_runs_on_bootstrap_sh_s_uv_where_ci_requires_it(
+    tmp_path: Path, given: Release, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where CI sets `REQUIRE_TOOLS`, a uv other than the one bootstrap.sh pins
+    fails the test, whatever installed it."""
+    other = tmp_path / "bin" / "uv"
+    other.parent.mkdir()
+    other.write_text("#!/bin/sh\necho 'uv 99.0.0 (abc 2099-01-01)'\n")
+    other.chmod(0o755)
+
+    def found_there(name: str, *rest: object) -> str:
+        return str(other)
+
+    monkeypatch.setattr(shutil, "which", found_there)
+    monkeypatch.setenv(REQUIRE_TOOLS, "1")
+    with pytest.raises(pytest.fail.Exception, match=r"uv 99\.0\.0 .*, not "):
+        for_real(tmp_path, given, "http://127.0.0.1:1")
+    monkeypatch.delenv(REQUIRE_TOOLS)
+    assert for_real(tmp_path, given, "http://127.0.0.1:1")["UV"] == str(other)
 
 
 def test_the_typescript_runtime_installed_and_checked(
