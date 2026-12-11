@@ -96,6 +96,7 @@ be had, with why.
 """
 
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -292,14 +293,34 @@ class Inputs:
 
 
 def fetch(url: str, headers: Mapping[str, str]) -> Answer:
-    request = urllib.request.Request(url, headers=dict(headers))
+    """The answer to a GET of `url`, an error status's included, whose caller says
+    what the status means, so an error's body that can't be read is left empty. Any
+    other answer that can't be had stops the step, naming only the URL's host, never
+    the URL, which can be a signed link: an address that isn't valid, a server that
+    can't be reached, or an answer cut short or that isn't HTTP. http.client raises
+    the last two as its own exceptions, or as an OSError where the connection is
+    reset or times out partway through."""
+    host = _host(url)
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            return Answer(response.status, response.read())
+        request = urllib.request.Request(url, headers=dict(headers))
+        response = urllib.request.urlopen(request, timeout=TIMEOUT)
     except urllib.error.HTTPError as error:
-        return Answer(error.code, error.read())
+        with error:
+            try:
+                return Answer(error.code, error.read())
+            except http.client.HTTPException, OSError:
+                return Answer(error.code, b"")
+    except ValueError, http.client.InvalidURL:
+        raise Stop(f"{host}'s address isn't valid") from None
     except (urllib.error.URLError, OSError) as error:
-        raise Stop(f"{_host(url)} couldn't be reached: {_reason(error)}") from None
+        raise Stop(f"{host} couldn't be reached: {_reason(error)}") from None
+    except http.client.HTTPException as error:
+        raise Stop(f"{host}'s answer couldn't be read: {_name(error)}") from None
+    with response:
+        try:
+            return Answer(response.status, response.read())
+        except (http.client.HTTPException, OSError) as error:
+            raise Stop(f"{host}'s answer couldn't be read: {_name(error)}") from None
 
 
 def run(
@@ -1557,12 +1578,20 @@ def _fields(value: object) -> dict[str, Any]:
 
 
 def _host(url: str) -> str:
-    return urllib.parse.urlsplit(url).hostname or "The server"
+    try:
+        return urllib.parse.urlsplit(url).hostname or "The server"
+    except ValueError:
+        return "The server"
 
 
 def _reason(error: Exception) -> str:
     reason = getattr(error, "reason", None)
-    return str(reason) if reason is not None else type(error).__name__
+    return str(reason) if reason is not None else _name(error)
+
+
+def _name(error: Exception) -> str:
+    """The error's kind, without its message, which can quote what a server sent."""
+    return type(error).__name__
 
 
 if __name__ == "__main__":
