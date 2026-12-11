@@ -647,6 +647,89 @@ def test_an_interpreter_by_name_is_found_on_the_job_s_path(
     assert bootstrap.read_inputs(variables).python == str(interpreter)
 
 
+def test_an_interpreter_in_a_relative_directory_of_the_job_s_path(
+    tmp_path: Path, given: Release, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It's made absolute, as a path the input gives is, so it names the same file
+    wherever the check runs it."""
+    monkeypatch.chdir(tmp_path)
+    interpreter = job_bin(tmp_path, "python-project") / "python-project"
+    variables = environment(
+        tmp_path, given, INVARITH_PYTHON="python-project", INVARITH_JOB_PATH="job-bin"
+    )
+    assert bootstrap.read_inputs(variables).python == str(interpreter)
+
+
+def test_an_interpreter_s_path_through_a_link_names_the_file_checked(
+    tmp_path: Path, given: Release, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`..` after a link to a directory goes up from where the link points, so the
+    path is kept as given, not collapsed to name another file, or none."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "shop" / "app").mkdir(parents=True)
+    (tmp_path / "app").symlink_to(tmp_path / "shop" / "app")
+    interpreter = job_bin(tmp_path / "shop", "python") / "python"
+    variables = environment(tmp_path, given, INVARITH_PYTHON="app/../job-bin/python")
+    found = bootstrap.read_inputs(variables).python
+    assert found is not None
+    assert os.path.isabs(found)
+    assert os.path.samefile(found, interpreter)
+
+
+# bootstrap.sh's tools, stood in for: curl and sha256sum, which fetch uv and check it;
+# tar, which unpacks it, copying the directory UNPACKED names; and uname, which names
+# the runner.
+SHELL_TOOLS = {
+    "curl": 'while [ $# -gt 0 ]; do [ "$1" = --output ] && : > "$2"; shift; done',
+    "sha256sum": "cat > /dev/null",
+    "tar": (
+        'while [ $# -gt 0 ]; do [ "$1" = --directory ] && into="$2"; shift; done\n'
+        'cp -R "$UNPACKED" "$into/"'
+    ),
+    "uname": '[ "$1" = -s ] && echo Linux || echo x86_64',
+}
+
+
+@pytest.mark.parametrize(
+    "python", ["python", ".venv/bin/python"], ids=["a name", "a path"]
+)
+def test_bootstrap_sh_gives_the_python_input_as_the_workflow_gave_it(
+    tmp_path: Path, python: str
+) -> None:
+    """Even where the job's PATH has it, so that bootstrap.py, which finds it on the
+    job's PATH itself, can tell the input left at its default from one the workflow
+    set, as a project that needs another language's runtime needs no Python
+    (invarith's D86)."""
+    tools = job_bin(tmp_path, "python")
+    for name, script in SHELL_TOOLS.items():
+        (tools / name).write_text(f"#!/bin/sh\n{script}\n")
+        (tools / name).chmod(0o755)
+    job_bin(tmp_path / ".venv", "python").rename(tmp_path / ".venv" / "bin")
+    # The uv it unpacks writes the python input it's given.
+    unpacked = tmp_path / "archive" / "uv-x86_64-unknown-linux-gnu"
+    unpacked.mkdir(parents=True)
+    (unpacked / "uv").write_text(
+        '#!/bin/sh\nprintf %s "${INVARITH_PYTHON-unset}" > "$RUNNER_TEMP/python"\n'
+    )
+    (unpacked / "uv").chmod(0o755)
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    action = Path(bootstrap.__file__).parent
+    subprocess.run(
+        [cast(str, shutil.which("bash")), str(action / "bootstrap.sh")],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tools}:/usr/bin:/bin",
+            "RUNNER_TEMP": str(runner),
+            "GITHUB_ACTION_PATH": str(action),
+            "UNPACKED": str(unpacked),
+            "INVARITH_PYTHON": python,
+        },
+        check=True,
+    )
+    assert (runner / "python").read_text() == python
+
+
 # The token and the links
 
 
