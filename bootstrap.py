@@ -1105,8 +1105,11 @@ def install_python(
 ) -> Path | None:
     """Install the Python runtime and its pinned packages, for the project's
     interpreter, and give their directory, or None if uv couldn't, whose message
-    says why."""
+    says why. An earlier run in the job leaves its runtime there, which uv would take
+    as installed without checking its files or this interpreter, so it's removed
+    first."""
     tools = home / "tools"
+    _remove(tools)
     runtime = next(
         downloaded[name] for name in release.packages if name.startswith(RUNTIME_WHEEL)
     )
@@ -1472,8 +1475,11 @@ def _set_up_in_place(
 def unpack_tools(archive: Path, into: Path) -> None:
     """A tools' archive's files and directories, extracted into `into`, by their paths
     in it. Anything else in it, such as a link, or a path outside `into`, stops
-    here."""
-    into.mkdir(parents=True, exist_ok=True)
+    here. What an earlier run in the job left in `into` is removed first, so no file
+    an earlier release's archive held, and this one doesn't, is left beside its
+    files."""
+    _remove(into)
+    into.mkdir(parents=True)
     try:
         with tarfile.open(archive, "r:gz") as tar:
             members = tar.getmembers()
@@ -1516,6 +1522,17 @@ def unpack(package: Path, into: Path) -> None:
             archive.extractall(into, members=members, filter="data")
     except (tarfile.TarError, OSError) as error:
         raise Stop(f"{package.name} couldn't be unpacked: {error}") from None
+
+
+def _remove(directory: Path) -> None:
+    """Removes a directory the step writes, and what an earlier run in the job left
+    in it, if it's there."""
+    try:
+        shutil.rmtree(directory)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        raise Stop(f"{directory} couldn't be removed: {error}") from None
 
 
 def _job_path(environment: Mapping[str, str]) -> str:

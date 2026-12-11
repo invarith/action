@@ -2746,11 +2746,43 @@ def test_a_second_run_in_the_job(tmp_path: Path, given: Release, language: str) 
         elif language == "go":
             variables["INVARITH_PROJECT"] = str(go_project(tmp_path, "module"))
             variables["INVARITH_GO"] = str(job_bin(tmp_path / "sdk", "go") / "go")
+        records: list[dict[str, Any]] = []
         for run in ("first", "second"):
             out = io.StringIO()
             code = bootstrap.main(variables, out=out)
             assert code == 1, f"the {run} run: {out.getvalue()}"
-            (tmp_path / "record.json").unlink()
+            assert "::warning" not in out.getvalue(), f"the {run} run"
+            recorded = sorted(tmp_path.glob("record.json*"))
+            records.append({p.name: json.loads(p.read_text()) for p in recorded})
+            for path in recorded:
+                path.unlink()
+    # The second run's setup and check were run as the first's were.
+    assert records[0] == records[1]
+
+
+@pytest.mark.parametrize("language", ["csharp", "go"])
+def test_a_second_run_leaves_nothing_of_the_first(
+    tmp_path: Path, given: Release, language: str
+) -> None:
+    """What an earlier run in the job left of the Python runtime, and of the C# or Go
+    tools, is removed before they're installed: uv would take the runtime as
+    installed without checking its files or the interpreter, and unpacking an archive
+    leaves the files an earlier release's held that this one doesn't."""
+    if language == "csharp":
+        given = with_csharp(given, tmp_path)
+        variables = csharp_job(tmp_path, given)
+    else:
+        given = with_go(given, tmp_path)
+        variables = go_job(tmp_path, given)
+    home = tmp_path / "runner" / "invarith"
+    left = [home / "tools" / "left.py", home / f"{language}-tools" / "left.txt"]
+    for path in left:
+        path.parent.mkdir(parents=True)
+        path.write_text("an earlier run's\n")
+    code, said = bootstrapped(variables, Network(given), Commands())
+    assert code == 0, said
+    assert [path for path in left if path.exists()] == []
+    assert (home / f"{language}-tools").is_dir()
 
 
 def test_a_pinned_package_with_another_hash_isn_t_installed(
