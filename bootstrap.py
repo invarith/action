@@ -1043,7 +1043,8 @@ def install(
     execute: Run,
 ) -> None:
     """Install the CLI, the verifier, the core and the adapters, in a virtual
-    environment of their own."""
+    environment of their own, made afresh each run, since an earlier run in the job
+    leaves one, and uv makes none over one without `--clear`."""
     environment = home / "cli"
     wheels = [downloaded[name] for name in sorted(release.packages)]
     others = [str(w) for w in wheels if not w.name.startswith(RUNTIME_WHEEL)]
@@ -1051,7 +1052,15 @@ def install(
     steps: list[tuple[str, list[str]]] = [
         (
             "the CLI's environment",
-            [uv, "venv", "--no-config", "--python", CLI_PYTHON, str(environment)],
+            [
+                uv,
+                "venv",
+                "--no-config",
+                "--clear",
+                "--python",
+                CLI_PYTHON,
+                str(environment),
+            ],
         ),
         (
             "the CLI's pinned packages",
