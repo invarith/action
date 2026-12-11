@@ -98,6 +98,7 @@ be had, with why.
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -205,6 +206,10 @@ TOKEN_VARIABLES = ("ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOK
 
 class Stop(Exception):
     """The step can't go on. The message says why, for the person."""
+
+
+# A request ID as invarith's server makes it. Any other names nothing in its logs.
+REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 
 
 @dataclass(frozen=True)
@@ -993,8 +998,12 @@ def release_links(
     )
     body = answer.json()
     if answer.status != 200:
-        message = body.get("message")
+        message, request_id = body.get("message"), body.get("request_id")
         said = f": {message}" if isinstance(message, str) and message else ""
+        # The request's ID, which matches its entries in the server's logs, for the
+        # person to quote, where it's one the server made: 32 hexadecimal digits.
+        if isinstance(request_id, str) and REQUEST_ID.fullmatch(request_id):
+            said += f" (request ID {request_id})"
         raise Stop(
             f"invarith's server answered {answer.status} for release {version}{said}"
         )

@@ -684,6 +684,30 @@ def test_the_server_refuses(tmp_path: Path, given: Release) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("given_id", "shown"),
+    [("a" * 32, f" (request ID {'a' * 32})"), ("proxy-123", ""), (None, "")],
+)
+def test_the_server_s_refusal_names_its_request(
+    tmp_path: Path, given: Release, given_id: str | None, shown: str
+) -> None:
+    """The request's ID, which matches its entries in the server's logs, follows the
+    message, where it's one the server made, so the person can quote it."""
+    network = Network(given)
+    refusal: dict[str, object] = {"error": "internal", "message": "Something broke."}
+    if given_id is not None:
+        refusal["request_id"] = given_id
+    network.answers[f"{SERVER}/v1/releases/{VERSION}"] = Answer(
+        500, json.dumps(refusal).encode()
+    )
+    code, said = bootstrapped(environment(tmp_path, given), network, Commands())
+    assert code == 2
+    assert said == (
+        "::error title=invarith::invarith's server answered 500 for release 0.6.0: "
+        f"Something broke.{shown}\n"
+    )
+
+
 def test_a_package_the_server_doesn_t_offer(tmp_path: Path, given: Release) -> None:
     named = given.action / "release" / "invarith.json"
     found = json.loads(named.read_text())
