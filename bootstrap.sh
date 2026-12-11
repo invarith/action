@@ -50,10 +50,9 @@ tar --extract --gzip --file "$archive" --directory "$home"
 uv="$home/uv-$target/uv"
 
 # The job's own PATH, which invarith check runs with, and on which bootstrap.py finds
-# the executables the inputs name, since uv puts its own Python first on the PATH of
-# what it runs. The python input reaches bootstrap.py as the workflow gave it, so it
-# can tell the input left at its default from one the workflow set (invarith's
-# decision D86).
+# the executables the inputs name. The python input reaches bootstrap.py as the workflow gave it, so it can tell the
+# input left at its default, or set to python, from any other (invarith's decision
+# D86).
 export INVARITH_JOB_PATH="$PATH"
 
 export UV_CACHE_DIR="$home/cache"
