@@ -3,7 +3,10 @@ and notes the release workflow takes from them (release_notes.py)."""
 
 import io
 import json
+import os
 import re
+import subprocess
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -11,7 +14,18 @@ import pytest
 
 import bootstrap
 import release_notes
-from release_notes import NotARelease, notes, version
+from release_notes import (
+    HistoryUnknown,
+    NotARelease,
+    TagsUnknown,
+    ci_state,
+    latest,
+    notes,
+    on_main,
+    release_commit,
+    untagged,
+    version,
+)
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 
@@ -236,6 +250,282 @@ def test_no_release(tmp_path: Path) -> None:
         notes(tmp_path / "release")
 
 
+# git with none of the machine's configuration, such as commit signing.
+ISOLATED_GIT = {
+    **os.environ,
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+
+def no_wait(seconds: float) -> None:
+    pass
+
+
+def tagged_repository(tmp_path: Path, *tags: str) -> str:
+    """A repository with one commit and these tags, to list as the remote."""
+    repository = tmp_path / "remote"
+    repository.mkdir(parents=True)
+
+    def git(*arguments: str) -> None:
+        subprocess.run(
+            ["git", *arguments],
+            cwd=repository,
+            check=True,
+            capture_output=True,
+            env=ISOLATED_GIT,
+        )
+
+    git("init", "--quiet")
+    git(
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "one",
+    )
+    for tag in tags:
+        git("tag", tag)
+    return str(repository)
+
+
+def history(tmp_path: Path, *commits: tuple[str, str]) -> Path:
+    """A repository with a commit for each (path, content), in order."""
+    repository = tmp_path / "history"
+    repository.mkdir()
+
+    def git(*arguments: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *arguments],
+            cwd=repository,
+            env=ISOLATED_GIT,
+            check=True,
+            capture_output=True,
+        )
+
+    git("init", "--quiet")
+    for number, (path, content) in enumerate(commits):
+        (repository / path).parent.mkdir(parents=True, exist_ok=True)
+        (repository / path).write_text(content)
+        git("add", path)
+        git("commit", "--quiet", "-m", f"commit {number}")
+    return repository
+
+
+def commit_of(repository: Path, at: str) -> str:
+    return subprocess.run(
+        ["git", "rev-parse", at],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def test_the_release_s_commit_is_the_one_that_named_its_version(
+    tmp_path: Path,
+) -> None:
+    """The release workflow tags the commit that last changed release/invarith.json,
+    not a later push's, which holds changes the release doesn't name."""
+    repository = history(
+        tmp_path,
+        ("release/invarith.json", '{"version": "0.5.0"}'),
+        ("release/invarith.json", '{"version": "0.6.0"}'),
+        ("README.md", "later"),
+        ("release/cli.txt", "later still"),
+    )
+    assert release_commit("HEAD", repository) == commit_of(repository, "HEAD~2")
+    assert release_commit("HEAD~3", repository) == commit_of(repository, "HEAD~3")
+
+
+def test_no_commit_named_a_release(tmp_path: Path) -> None:
+    assert release_commit("HEAD", history(tmp_path, ("README.md", "one"))) is None
+
+
+def test_a_shallow_history_can_t_name_the_release_s_commit(tmp_path: Path) -> None:
+    """In a shallow clone, git log would give its oldest commit, which would be
+    tagged as the release's, so it fails instead."""
+    repository = history(
+        tmp_path,
+        ("release/invarith.json", '{"version": "0.6.0"}'),
+        ("README.md", "later"),
+    )
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "--quiet", "--depth", "1", repository.as_uri(), str(shallow)],
+        check=True,
+        capture_output=True,
+        env=ISOLATED_GIT,
+    )
+    with pytest.raises(HistoryUnknown, match="fetch-depth 0"):
+        release_commit("HEAD", shallow)
+
+
+def test_a_commit_git_doesn_t_know(tmp_path: Path) -> None:
+    repository = history(tmp_path, ("release/invarith.json", '{"version": "0.6.0"}'))
+    with pytest.raises(HistoryUnknown, match="git log failed: fatal: "):
+        release_commit("0" * 40, repository)
+
+
+def test_a_commit_given_by_hand_is_on_main_and_names_a_release(tmp_path: Path) -> None:
+    """A release tagged by hand names a commit on main's history that holds
+    release/invarith.json, and not one on another branch."""
+    repository = history(
+        tmp_path,
+        ("README.md", "first"),
+        ("release/invarith.json", '{"version": "0.6.0"}'),
+        ("README.md", "later"),
+    )
+    named = commit_of(repository, "HEAD~1")
+    assert on_main(named[:12], repository) == named
+    with pytest.raises(NotARelease, match=r"holds no release/invarith\.json"):
+        on_main(commit_of(repository, "HEAD~2"), repository)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "elsewhere",
+        ],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        env=ISOLATED_GIT,
+    )
+    elsewhere = commit_of(repository, "HEAD")
+    subprocess.run(
+        ["git", "reset", "--quiet", "--hard", "HEAD~1"],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        env=ISOLATED_GIT,
+    )
+    with pytest.raises(HistoryUnknown, match="isn't on main's history"):
+        on_main(elsewhere, repository)
+
+
+@pytest.mark.parametrize(
+    ("runs", "state"),
+    [
+        ([{"status": "completed", "conclusion": "success"}], "passed"),
+        (
+            [
+                {"status": "completed", "conclusion": "failure"},
+                {"status": "completed", "conclusion": "success"},
+            ],
+            "passed",
+        ),
+        ([{"status": "in_progress", "conclusion": None}], "running"),
+        ([{"status": "queued", "conclusion": None}], "running"),
+        ([{"status": "completed", "conclusion": "failure"}], "failed"),
+        ([{"status": "completed", "conclusion": "cancelled"}], "failed"),
+        ([], "failed"),
+    ],
+)
+def test_ci_s_state_on_the_release_s_commit(
+    runs: list[dict[str, object]], state: str
+) -> None:
+    """A run still going isn't a failure: the release waits for it, and its own run
+    tags the release. No run at all, as for a commit that skipped CI, is one."""
+    assert ci_state({"total_count": len(runs), "workflow_runs": runs}) == state
+
+
+def test_the_newest_version_is_latest(tmp_path: Path) -> None:
+    """GitHub marks a release Latest unless told otherwise, so one created after a
+    newer one, as CI's runs finish out of order, isn't marked."""
+    remote = tagged_repository(
+        tmp_path, "v0.5.0", "v0.7.0", "x/refs/tags/v9.9.9", "v10.0.0-rc1", "other"
+    )
+    assert latest("0.6.0", remote, sleep=no_wait) is False
+    assert latest("0.8.0", remote, sleep=no_wait) is True
+    assert latest("0.7.0", remote, sleep=no_wait) is True
+
+
+def test_an_untagged_version(release: Path, tmp_path: Path) -> None:
+    """The release workflow tags a version the repository has no tag for."""
+    assert untagged(release, tagged_repository(tmp_path, "v0.5.0")) == "0.6.0"
+
+
+def test_a_tagged_version(release: Path, tmp_path: Path) -> None:
+    assert untagged(release, tagged_repository(tmp_path, "v0.6.0")) is None
+
+
+def test_no_release_is_untagged_by_nothing(tmp_path: Path) -> None:
+    assert untagged(tmp_path / "release", str(tmp_path / "nowhere")) is None
+
+
+def test_tags_that_can_t_be_listed(release: Path, tmp_path: Path) -> None:
+    """A remote that doesn't answer, as on a network error, isn't taken for one with
+    no tag, which would release the version again. It's tried after each wait, and
+    the error gives what git said."""
+    waited: list[float] = []
+    with pytest.raises(TagsUnknown, match=r"git ls-remote exited 128: fatal: .+"):
+        untagged(release, str(tmp_path / "nowhere"), sleep=waited.append)
+    assert waited == list(release_notes.WAITS)
+
+
+def test_a_tag_whose_name_only_ends_like_the_version_s(
+    release: Path, tmp_path: Path
+) -> None:
+    """git ls-remote's pattern matches the end of a ref's name, so a tag named
+    x/refs/tags/v0.6.0 isn't taken for v0.6.0."""
+    remote = tagged_repository(tmp_path, "x/refs/tags/v0.6.0")
+    assert untagged(release, remote, sleep=no_wait) == "0.6.0"
+
+
+def listings(*outcomes: object) -> Callable[..., object]:
+    """A stand-in for subprocess.run that gives each outcome in turn: a
+    CompletedProcess, or an exception to raise."""
+    given = list(outcomes)
+
+    def run(command: list[str], **_: object) -> object:
+        outcome = given.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    return run
+
+
+def test_a_listing_that_fails_once_is_tried_again(
+    release: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed = subprocess.CompletedProcess([], 128, "", "fatal: unable to access\n")
+    tagged = subprocess.CompletedProcess([], 0, "abc\trefs/tags/v0.6.0\n", "")
+    monkeypatch.setattr(release_notes.subprocess, "run", listings(failed, tagged))
+    waited: list[float] = []
+    assert untagged(release, "origin", sleep=waited.append) is None
+    assert waited == [release_notes.WAITS[0]]
+
+
+def test_a_listing_that_never_answers(
+    release: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stalled = [subprocess.TimeoutExpired("git", 60)] * (len(release_notes.WAITS) + 1)
+    monkeypatch.setattr(release_notes.subprocess, "run", listings(*stalled))
+    with pytest.raises(TagsUnknown, match="didn't answer in 60 seconds"):
+        untagged(release, "origin", sleep=no_wait)
+
+
+def test_a_git_that_can_t_be_started(
+    release: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = FileNotFoundError(2, "No such file or directory", "git")
+    monkeypatch.setattr(release_notes.subprocess, "run", listings(missing))
+    with pytest.raises(TagsUnknown, match="No such file or directory"):
+        untagged(release, "origin", sleep=no_wait)
+
+
 @pytest.mark.parametrize("given", ["v0.6.0", "0.6", "0.6.0-rc1", 6])
 def test_a_version_that_isn_t_x_y_z(release: Path, given: object) -> None:
     named = release / "invarith.json"
@@ -319,7 +609,10 @@ def test_the_notes_with_the_go_tools(release: Path) -> None:
 
 
 def test_the_command(
-    release: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    release: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr(release_notes, "RELEASE", release)
     out = io.StringIO()
@@ -328,4 +621,57 @@ def test_the_command(
     assert out.getvalue() == "0.6.0\n"
     assert release_notes.main(["notes"]) == 0
     assert capsys.readouterr().out.startswith("invarith/action v0.6.0")
+    monkeypatch.setattr(release_notes, "WAITS", ())
+    monkeypatch.setattr(release_notes, "REMOTE", str(tmp_path / "nowhere"))
+    assert release_notes.main(["untagged"]) == 1
+    assert "git ls-remote exited 128" in capsys.readouterr().err
+    monkeypatch.setattr(release_notes, "REMOTE", tagged_repository(tmp_path, "v0.6.0"))
+    assert release_notes.main(["untagged"]) == 0
+    assert capsys.readouterr() == ("\n", "v0.6.0 is tagged already.\n")
+    monkeypatch.setattr(
+        release_notes, "REMOTE", tagged_repository(tmp_path / "untagged")
+    )
+    assert release_notes.main(["untagged"]) == 0
+    assert capsys.readouterr() == ("0.6.0\n", "")
+    monkeypatch.setattr(release_notes, "RELEASE", tmp_path / "no-release")
+    assert release_notes.main(["untagged"]) == 0
+    assert capsys.readouterr() == ("\n", "This commit names no release.\n")
     assert release_notes.main(["publish"]) == 2
+
+
+def test_the_commands_the_workflow_runs(
+    release: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The commands the release workflow runs, each on what it names, not this
+    checkout's release/ or history."""
+    monkeypatch.setattr(release_notes, "RELEASE", tmp_path / "no-release")
+    monkeypatch.setattr(release_notes, "WAITS", ())
+    monkeypatch.setattr(release_notes, "REMOTE", tagged_repository(tmp_path, "v0.5.0"))
+    for command in ("version", "untagged"):
+        assert release_notes.main([command, "--release", str(release)]) == 0
+        assert capsys.readouterr().out == "0.6.0\n"
+    assert release_notes.main(["notes", "--release", str(release)]) == 0
+    assert capsys.readouterr().out.startswith("invarith/action v0.6.0")
+    assert release_notes.main(["latest", "0.6.0"]) == 0
+    assert capsys.readouterr().out == "true\n"
+    assert release_notes.main(["latest", "v0.6.0"]) == 2
+    capsys.readouterr()
+    repository = history(
+        tmp_path,
+        ("release/invarith.json", '{"version": "0.6.0"}'),
+        ("README.md", "later"),
+    )
+    monkeypatch.setattr(release_notes, "ROOT", repository)
+    assert release_notes.main(["commit", "HEAD"]) == 0
+    assert capsys.readouterr().out == commit_of(repository, "HEAD~1") + "\n"
+    assert release_notes.main(["on-main", "HEAD~1"]) == 0
+    assert capsys.readouterr().out == commit_of(repository, "HEAD~1") + "\n"
+    assert release_notes.main(["commit", "0" * 40]) == 1
+    assert capsys.readouterr().err.startswith("git log failed: fatal: ")
+    runs = {"workflow_runs": [{"status": "completed", "conclusion": "success"}]}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(runs)))
+    assert release_notes.main(["ci-state"]) == 0
+    assert capsys.readouterr().out == "passed\n"
