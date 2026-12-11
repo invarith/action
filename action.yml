@@ -7,17 +7,21 @@ branding:
 
 inputs:
   server:
-    description: The invarith server's address.
+    description: >-
+      The invarith server's address: an https address, or http on this machine.
     required: false
     default: https://api-vrykmtpcja-uc.a.run.app
   minutes:
     description: >-
-      The check's time, in minutes, which also limits a Java, C# or Go project's
-      in-place build, before the check.
+      The check's time, in minutes, a number above 0. Each in-place build of a Java,
+      C# or Go project, before the check, gets as long again.
     required: false
     default: "15"
   project:
-    description: The project's directory, holding INVARITH.md.
+    description: >-
+      The project's directory, in the repository, whose files decide which languages'
+      runtimes the action installs, and where a Java, C# or Go project is built. The
+      contract is the repository root's INVARITH.md.
     required: false
     default: "."
   python:
@@ -29,7 +33,8 @@ inputs:
   node:
     description: >-
       The project's Node.js, which runs the harnesses of a TypeScript or JavaScript
-      project, one with a package.json: a name on the PATH, or a path.
+      project, one with a package.json: a name on the PATH, or a path. For such a
+      project, it must be found, with npm beside it or on the PATH.
     required: false
     default: node
   java:
@@ -62,8 +67,8 @@ inputs:
     description: >-
       The languages whose runtimes the action leaves out, though the project has
       their files, such as a Gradle build for another part of the repository: java,
-      typescript, csharp or go, separated by spaces or commas. A claim bound in a language
-      left out isn't checked.
+      typescript, csharp or go, in any case, separated by spaces or commas. A claim
+      bound in a language left out isn't checked.
     required: false
     default: ""
 
