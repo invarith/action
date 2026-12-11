@@ -115,6 +115,7 @@ import tarfile
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -233,7 +234,7 @@ class Answer:
     def json(self) -> dict[str, Any]:
         try:
             found: object = json.loads(self.body)
-        except ValueError:
+        except ValueError, RecursionError:  # RecursionError: nested too deeply
             return {}
         return cast(dict[str, Any], found) if isinstance(found, dict) else {}
 
@@ -377,6 +378,14 @@ def main(
         return bootstrap(environment, send=send, execute=execute, out=out)
     except Stop as error:
         print(f"::error title=invarith::{_escaped(str(error))}", file=out)
+        return 2
+    except OSError as error:
+        # A file the step writes, such as on a full disk, or a command it can't start:
+        # the tools can't be had, so it stops as for a Stop, saying what failed. The
+        # error names at most a local path, never a link, since fetch makes Stops of
+        # the network's.
+        said = f"The step couldn't go on: {error}"
+        print(f"::error title=invarith::{_escaped(said)}", file=out)
         return 2
 
 
@@ -565,7 +574,7 @@ def read_release(directory: Path) -> Release:
         )
     try:
         found = _fields(json.loads(named.read_text()))
-    except ValueError:
+    except ValueError, RecursionError:
         raise Stop(f"release/{RELEASE} isn't JSON.") from None
     version = found.get("version")
     listed = _fields(found.get("packages"))
@@ -728,9 +737,13 @@ def _file_name(given: object) -> bool:
 
 def read_inputs(environment: Mapping[str, str]) -> Inputs:
     server = environment.get("INVARITH_SERVER", "").rstrip("/")
-    parsed = urllib.parse.urlsplit(server)
-    local = parsed.scheme == "http" and parsed.hostname in LOCAL_HOSTS
-    if not parsed.hostname or not (parsed.scheme == "https" or local):
+    try:
+        parsed = urllib.parse.urlsplit(server)
+        scheme, host = parsed.scheme, parsed.hostname
+    except ValueError:  # such as a bracketed host that isn't an IPv6 address
+        scheme, host = "", None
+    local = scheme == "http" and host in LOCAL_HOSTS
+    if not host or not (scheme == "https" or local):
         raise Stop(
             "The server input must be an https address, or http on this machine."
         )
@@ -1289,7 +1302,7 @@ def _package_json(locked: str) -> dict[str, Any]:
     dependencies, which `npm ci` checks the lockfile against."""
     try:
         root = _fields(_fields(json.loads(locked).get("packages")).get(""))
-    except ValueError, AttributeError:
+    except ValueError, AttributeError, RecursionError:
         root = {}
     dependencies = _fields(root.get("dependencies"))
     if not dependencies or not all(
@@ -1563,7 +1576,7 @@ def unpack_tools(archive: Path, into: Path) -> None:
                 if Path(member.name).is_absolute() or ".." in parts:
                     raise Stop(f"{archive.name} holds {member.name}, outside it.")
             tar.extractall(into, members=members, filter="data")
-    except (tarfile.TarError, OSError) as error:
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as error:
         raise Stop(f"{archive.name} couldn't be unpacked: {error}") from None
 
 
@@ -1590,7 +1603,7 @@ def unpack(package: Path, into: Path) -> None:
                 if member.name:
                     members.append(member)
             archive.extractall(into, members=members, filter="data")
-    except (tarfile.TarError, OSError) as error:
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as error:
         raise Stop(f"{package.name} couldn't be unpacked: {error}") from None
 
 
@@ -1641,7 +1654,7 @@ def _event(environment: Mapping[str, str]) -> dict[str, Any]:
     path = environment.get("GITHUB_EVENT_PATH", "")
     try:
         return _fields(json.loads(Path(path).read_text()))
-    except OSError, ValueError:
+    except OSError, ValueError, RecursionError:
         raise Stop("The workflow's event couldn't be read.") from None
 
 

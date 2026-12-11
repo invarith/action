@@ -33,20 +33,26 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 home="$RUNNER_TEMP/invarith"
-mkdir -p "$home"
+if ! mkdir -p "$home"; then
+  echo "::error title=invarith::The step's directory under RUNNER_TEMP couldn't be made; mkdir's message is above."
+  exit 2
+fi
 archive="$home/uv-$target.tar.gz"
 url="https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-$target.tar.gz"
 
 if ! curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
   --retry 3 --output "$archive" "$url"; then
-  echo "::error title=invarith::uv $UV_VERSION couldn't be downloaded from GitHub."
+  echo "::error title=invarith::uv $UV_VERSION couldn't be downloaded from GitHub, or saved under RUNNER_TEMP; curl's message is above."
   exit 2
 fi
 if ! echo "$sha256  $archive" | sha256sum --check --status; then
   echo "::error title=invarith::uv $UV_VERSION's download doesn't match its SHA-256."
   exit 2
 fi
-tar --extract --gzip --file "$archive" --directory "$home"
+if ! tar --extract --gzip --file "$archive" --directory "$home"; then
+  echo "::error title=invarith::uv $UV_VERSION couldn't be unpacked under RUNNER_TEMP; tar's message is above."
+  exit 2
+fi
 uv="$home/uv-$target/uv"
 
 # The job's own PATH, which invarith check runs with, and on which bootstrap.py finds
