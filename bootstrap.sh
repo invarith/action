@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # invarith's CI step, first part (README.md; invarith's decision D55): fetches a
 # pinned uv for this runner, checks it against the SHA-256 listed here, and has it run
-# bootstrap.py on a Python it provides. Everything it writes is under
+# bootstrap.py on a Python 3.15 it installs. Everything it writes is under
 # $RUNNER_TEMP/invarith.
 #
 # uv's version and checksums are from uv's GitHub releases, `uv-<target>.tar.gz.sha256`
@@ -47,6 +47,7 @@ if ! echo "$sha256  $archive" | sha256sum --check --status; then
   exit 2
 fi
 tar --extract --gzip --file "$archive" --directory "$home"
+uv="$home/uv-$target/uv"
 
 # The job's own PATH, which invarith check runs with, and on which bootstrap.py finds
 # the executables the inputs name, since uv puts its own Python first on the PATH of
@@ -57,5 +58,27 @@ export INVARITH_JOB_PATH="$PATH"
 
 export UV_CACHE_DIR="$home/cache"
 export UV_PYTHON_INSTALL_DIR="$home/python"
-exec "$home/uv-$target/uv" run --no-project --no-config --python 3.15 \
+
+# bootstrap.py runs on a Python 3.15 that uv installs under $home/python, found, and
+# run, by its path. Asked only for a version, uv would take one it found first: a
+# virtual environment in the checkout, such as the project's .venv, or a Python on the
+# PATH, running whatever its site-packages run at startup, such as a dependency's .pth
+# file, in the step. The commands that install and find it, which ask about the
+# Pythons uv can see, aren't given the job's means of asking for OIDC tokens, and
+# `--no-bin` keeps the install from writing outside $home.
+if ! (
+  unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+  "$uv" python install --no-config --no-bin --quiet 3.15
+); then
+  echo "::error title=invarith::uv couldn't install Python 3.15; its message is above."
+  exit 2
+fi
+if ! python=$(
+  unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+  "$uv" python find --no-config --no-project --system --managed-python 3.15
+); then
+  echo "::error title=invarith::uv couldn't find the Python 3.15 it installed; its message is above."
+  exit 2
+fi
+exec "$uv" run --no-project --no-config --python "$python" \
   "$GITHUB_ACTION_PATH/bootstrap.py"

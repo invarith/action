@@ -3,7 +3,8 @@ invarith release this action release names, checks them, installs them beside th
 project's environment, and runs `invarith check` (README.md; invarith's decisions D10,
 D13 and D55).
 
-uv runs it on a Python it provides, with Python's standard library only. In order:
+uv runs it on a Python 3.15 it installs, never one it finds in the checkout or on the
+PATH (bootstrap.sh), with Python's standard library only. In order:
 
 1. **Which event.** Under `pull_request_target`, it refuses to run: that event runs
    with the base repository's permissions, so it would run a fork's code with them. A
@@ -91,8 +92,9 @@ This script finds the executables the inputs name on that PATH too, for the same
 reason. bootstrap.sh hands it the python input as the workflow gave it, so it can tell
 the input left at its default from one the workflow set.
 
-A token, and a download link, is never printed. It exits with 2 when the tools can't
-be had, with why.
+A token, and a download link, is never printed. Nothing it runs but `invarith check`,
+which signs in with them, is given the job's means of asking for OIDC tokens. It exits
+with 2 when the tools can't be had, with why.
 """
 
 import hashlib
@@ -202,7 +204,8 @@ TOOLCHAINS = {
 # The registry the TypeScript runtime's lockfile pins its packages from.
 NPM_REGISTRY = "https://registry.npmjs.org/"
 
-# The job's means of asking for OIDC tokens, which npm isn't given.
+# The job's means of asking for OIDC tokens, which nothing this script runs is given
+# but `invarith check`, which signs in with them.
 TOKEN_VARIABLES = ("ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
 
 
@@ -407,14 +410,16 @@ def bootstrap(
     links = release_links(inputs.server, release.version, wanted, token, send)
     downloaded = download(wanted, links, home / "packages", send)
     uv = environment.get("UV") or shutil.which("uv") or "uv"
-    install(uv, release, downloaded, home, execute)
+    install(uv, release, downloaded, home, environment, execute)
     tools = None
     if python is not None:
         # A project that needs another language's runtime needs no Python, so an
         # interpreter left at the default that can't take the runtime, such as one
         # too old, isn't fatal.
         optional = bool(languages) and inputs.python_given == DEFAULT_PYTHON
-        tools = install_python(uv, release, downloaded, home, python, execute)
+        tools = install_python(
+            uv, release, downloaded, home, python, environment, execute
+        )
         if tools is None and without and not optional:
             raise Stop(
                 _nothing_to_check(
@@ -1093,15 +1098,19 @@ def install(
     release: Release,
     downloaded: Mapping[str, Path],
     home: Path,
+    environment: Mapping[str, str],
     execute: Run,
 ) -> None:
     """Install the CLI, the verifier, the core and the adapters, in a virtual
-    environment of their own, made afresh each run, since an earlier run in the job
-    leaves one, and uv makes none over one without `--clear`."""
-    environment = home / "cli"
+    environment of their own, on a Python uv installs, made afresh each run, since an
+    earlier run in the job leaves one, and uv makes none over one without `--clear`.
+    uv runs without the job's means of asking for OIDC tokens, since it would build
+    a pinned package that has only a source distribution, running its build
+    backend."""
+    venv = home / "cli"
     wheels = [downloaded[name] for name in sorted(release.packages)]
     others = [str(w) for w in wheels if not w.name.startswith(RUNTIME_WHEEL)]
-    cli_python = str(environment / "bin" / "python")
+    cli_python = str(venv / "bin" / "python")
     steps: list[tuple[str, list[str]]] = [
         (
             "the CLI's environment",
@@ -1110,9 +1119,10 @@ def install(
                 "venv",
                 "--no-config",
                 "--clear",
+                "--managed-python",
                 "--python",
                 CLI_PYTHON,
-                str(environment),
+                str(venv),
             ],
         ),
         (
@@ -1144,7 +1154,7 @@ def install(
         ),
     ]
     for what, command in steps:
-        if execute(command, None) != 0:
+        if execute(command, _without_tokens(environment)) != 0:
             raise Stop(f"uv couldn't install {what}; its message is above.")
 
 
@@ -1154,13 +1164,16 @@ def install_python(
     downloaded: Mapping[str, Path],
     home: Path,
     python: str,
+    environment: Mapping[str, str],
     execute: Run,
 ) -> Path | None:
     """Install the Python runtime and its pinned packages, for the project's
     interpreter, and give their directory, or None if uv couldn't, whose message
     says why. An earlier run in the job leaves its runtime there, which uv would take
     as installed without checking its files or this interpreter, so it's removed
-    first."""
+    first. uv runs the project's interpreter to install for it, and with it whatever
+    the interpreter's site-packages run at startup, such as a dependency's `.pth`
+    file, so it runs without the job's means of asking for OIDC tokens."""
     tools = home / "tools"
     _remove(tools)
     runtime = next(
@@ -1194,7 +1207,7 @@ def install_python(
         ],
     ]
     for command in commands:
-        if execute(command, None) != 0:
+        if execute(command, _without_tokens(environment)) != 0:
             return None
     return tools
 
@@ -1235,8 +1248,8 @@ def install_typescript(
         (config / name).write_text("")
     npm_environment = {
         name: value
-        for name, value in environment.items()
-        if name not in TOKEN_VARIABLES and not name.lower().startswith("npm_config_")
+        for name, value in _without_tokens(environment).items()
+        if not name.lower().startswith("npm_config_")
     }
     npm_environment |= {
         "PATH": node.path,
@@ -1520,7 +1533,7 @@ def _set_up_in_place(
     """Run an in-place setup, which runs the project's build, on `path`, without the
     job's means of asking for OIDC tokens, for at most `minutes`, and give its exit
     code, or TIMED_OUT."""
-    build = {k: v for k, v in environment.items() if k not in TOKEN_VARIABLES}
+    build = _without_tokens(environment)
     build["PATH"] = path
     return execute(command, build, timeout=float(minutes) * 60)
 
@@ -1586,6 +1599,11 @@ def _remove(directory: Path) -> None:
         pass
     except OSError as error:
         raise Stop(f"{directory} couldn't be removed: {error}") from None
+
+
+def _without_tokens(environment: Mapping[str, str]) -> dict[str, str]:
+    """The environment without the job's means of asking for OIDC tokens."""
+    return {k: v for k, v in environment.items() if k not in TOKEN_VARIABLES}
 
 
 def _job_path(environment: Mapping[str, str]) -> str:
