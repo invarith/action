@@ -97,6 +97,7 @@ be had, with why.
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import signal
@@ -690,7 +691,7 @@ def read_inputs(environment: Mapping[str, str]) -> Inputs:
         )
     minutes = environment.get("INVARITH_MINUTES", "15")
     try:
-        if not float(minutes) > 0:
+        if not (math.isfinite(float(minutes)) and float(minutes) > 0):
             raise ValueError
     except ValueError:
         raise Stop("The minutes input must be a number of minutes above 0.") from None

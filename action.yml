@@ -13,15 +13,16 @@ inputs:
     default: https://api-vrykmtpcja-uc.a.run.app
   minutes:
     description: >-
-      The check's time, in minutes, a number above 0. Each in-place build of a Java,
+      The check's time, in minutes, a finite number above 0. Each in-place build of a Java,
       C# or Go project, before the check, gets as long again.
     required: false
     default: "15"
   project:
     description: >-
       The project's directory, in the repository, whose files decide which languages'
-      runtimes the action installs, and where a Java, C# or Go project is built. The
-      contract is the repository root's INVARITH.md.
+      runtimes the action installs, where a Java, C# or Go project is built, and from
+      which the check runs the project's code. The contract is the repository root's
+      INVARITH.md.
     required: false
     default: "."
   python:
