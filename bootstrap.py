@@ -87,9 +87,9 @@ uv runs it on a Python it provides, with Python's standard library only. In orde
    PATH, which bootstrap.sh keeps, since uv puts its own Python first on the PATH of
    what it runs. Its exit code is the step's.
 
-bootstrap.sh finds the project's interpreter on the job's PATH, for the same reason,
-and gives its absolute path, or leaves the input as it is if there's none, for this
-script to say so.
+This script finds the executables the inputs name on that PATH too, for the same
+reason. bootstrap.sh hands it the python input as the workflow gave it, so it can tell
+the input left at its default from one the workflow set.
 
 A token, and a download link, is never printed. It exits with 2 when the tools can't
 be had, with why.
@@ -98,6 +98,7 @@ be had, with why.
 import hashlib
 import http.client
 import json
+import math
 import os
 import shutil
 import signal
@@ -711,7 +712,7 @@ def read_inputs(environment: Mapping[str, str]) -> Inputs:
         )
     minutes = environment.get("INVARITH_MINUTES", "15")
     try:
-        if not float(minutes) > 0:
+        if not (math.isfinite(float(minutes)) and float(minutes) > 0):
             raise ValueError
     except ValueError:
         raise Stop("The minutes input must be a number of minutes above 0.") from None
@@ -1537,15 +1538,15 @@ def _job_path(environment: Mapping[str, str]) -> str:
 
 
 def _executable(given: str, path: str) -> str | None:
-    """An executable the job names: a name, found on `path`, or a path, made absolute
-    without following links, since a virtual environment's interpreter is one."""
-    if os.sep in given:
-        found: str | None = os.path.abspath(given)
-    else:
-        found = shutil.which(given, path=path)
+    """An executable the job names: a name, found on `path`, or a path. Either is
+    made absolute, since a name may be found in a relative directory of `path`,
+    without following links, since a virtual environment's interpreter is one, or
+    collapsing `..`, which after a link would name another file than the one
+    checked."""
+    found = given if os.sep in given else shutil.which(given, path=path)
     if found is None or not os.access(found, os.X_OK) or os.path.isdir(found):
         return None
-    return found
+    return os.path.join(os.getcwd(), found)
 
 
 def _event(environment: Mapping[str, str]) -> dict[str, Any]:

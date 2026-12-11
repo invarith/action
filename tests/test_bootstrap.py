@@ -18,6 +18,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -33,7 +34,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 import pytest
 
@@ -616,7 +617,7 @@ def test_the_server_is_https_or_this_machine(
             bootstrap.read_inputs(variables)
 
 
-@pytest.mark.parametrize("minutes", ["0", "-3", "soon"])
+@pytest.mark.parametrize("minutes", ["0", "-3", "soon", "nan", "inf", "1e999"])
 def test_minutes_above_0(tmp_path: Path, given: Release, minutes: str) -> None:
     variables = environment(tmp_path, given, INVARITH_MINUTES=minutes)
     with pytest.raises(bootstrap.Stop, match="minutes"):
@@ -648,6 +649,89 @@ def test_an_interpreter_by_name_is_found_on_the_job_s_path(
         INVARITH_JOB_PATH=str(job),
     )
     assert bootstrap.read_inputs(variables).python == str(interpreter)
+
+
+def test_an_interpreter_in_a_relative_directory_of_the_job_s_path(
+    tmp_path: Path, given: Release, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It's made absolute, as a path the input gives is, so it names the same file
+    wherever the check runs it."""
+    monkeypatch.chdir(tmp_path)
+    interpreter = job_bin(tmp_path, "python-project") / "python-project"
+    variables = environment(
+        tmp_path, given, INVARITH_PYTHON="python-project", INVARITH_JOB_PATH="job-bin"
+    )
+    assert bootstrap.read_inputs(variables).python == str(interpreter)
+
+
+def test_an_interpreter_s_path_through_a_link_names_the_file_checked(
+    tmp_path: Path, given: Release, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`..` after a link to a directory goes up from where the link points, so the
+    path is kept as given, not collapsed to name another file, or none."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "shop" / "app").mkdir(parents=True)
+    (tmp_path / "app").symlink_to(tmp_path / "shop" / "app")
+    interpreter = job_bin(tmp_path / "shop", "python") / "python"
+    variables = environment(tmp_path, given, INVARITH_PYTHON="app/../job-bin/python")
+    found = bootstrap.read_inputs(variables).python
+    assert found is not None
+    assert os.path.isabs(found)
+    assert os.path.samefile(found, interpreter)
+
+
+# bootstrap.sh's tools, stood in for: curl and sha256sum, which fetch uv and check it;
+# tar, which unpacks it, copying the directory UNPACKED names; and uname, which names
+# the runner.
+SHELL_TOOLS = {
+    "curl": 'while [ $# -gt 0 ]; do [ "$1" = --output ] && : > "$2"; shift; done',
+    "sha256sum": "cat > /dev/null",
+    "tar": (
+        'while [ $# -gt 0 ]; do [ "$1" = --directory ] && into="$2"; shift; done\n'
+        'cp -R "$UNPACKED" "$into/"'
+    ),
+    "uname": '[ "$1" = -s ] && echo Linux || echo x86_64',
+}
+
+
+@pytest.mark.parametrize(
+    "python", ["python", ".venv/bin/python"], ids=["a name", "a path"]
+)
+def test_bootstrap_sh_gives_the_python_input_as_the_workflow_gave_it(
+    tmp_path: Path, python: str
+) -> None:
+    """Even where the job's PATH has it, so that bootstrap.py, which finds it on the
+    job's PATH itself, can tell the input left at its default from one the workflow
+    set, as a project that needs another language's runtime needs no Python
+    (invarith's D86)."""
+    tools = job_bin(tmp_path, "python")
+    for name, script in SHELL_TOOLS.items():
+        (tools / name).write_text(f"#!/bin/sh\n{script}\n")
+        (tools / name).chmod(0o755)
+    job_bin(tmp_path / ".venv", "python").rename(tmp_path / ".venv" / "bin")
+    # The uv it unpacks writes the python input it's given.
+    unpacked = tmp_path / "archive" / "uv-x86_64-unknown-linux-gnu"
+    unpacked.mkdir(parents=True)
+    (unpacked / "uv").write_text(
+        '#!/bin/sh\nprintf %s "${INVARITH_PYTHON-unset}" > "$RUNNER_TEMP/python"\n'
+    )
+    (unpacked / "uv").chmod(0o755)
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    action = Path(bootstrap.__file__).parent
+    subprocess.run(
+        [cast(str, shutil.which("bash")), str(action / "bootstrap.sh")],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tools}:/usr/bin:/bin",
+            "RUNNER_TEMP": str(runner),
+            "GITHUB_ACTION_PATH": str(action),
+            "UNPACKED": str(unpacked),
+            "INVARITH_PYTHON": python,
+        },
+        check=True,
+    )
+    assert (runner / "python").read_text() == python
 
 
 # The token and the links
@@ -2747,10 +2831,60 @@ def served(given: Release) -> Iterator[str]:
         yield address
 
 
+# Set in CI, so a test that installs for real fails where what it needs is missing,
+# rather than skip and pass with the install untested (.github/workflows/ci.yml).
+REQUIRE_TOOLS = "INVARITH_TESTS_REQUIRE_TOOLS"
+
+
+def required() -> bool:
+    """Whether `REQUIRE_TOOLS` is `1`, as CI sets it."""
+    return os.environ.get(REQUIRE_TOOLS) == "1"
+
+
+def missing(reason: str) -> NoReturn:
+    """Skip a test whose tools aren't on the PATH, or fail it where `REQUIRE_TOOLS`
+    is set."""
+    if required():
+        pytest.fail(f"{reason}, and {REQUIRE_TOOLS} is set")
+    pytest.skip(reason)
+
+
+def pinned_uv() -> str:
+    """The uv version bootstrap.sh pins, which every customer's job installs with."""
+    script = (Path(bootstrap.__file__).resolve().parent / "bootstrap.sh").read_text()
+    found = re.search(r"^UV_VERSION=(\S+)$", script, re.MULTILINE)
+    assert found is not None
+    return found[1]
+
+
+def test_a_missing_tool_skips_a_test_unless_ci_requires_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(REQUIRE_TOOLS, raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        missing("uv isn't on the PATH")
+    monkeypatch.setenv(REQUIRE_TOOLS, "0")
+    with pytest.raises(pytest.skip.Exception):
+        missing("uv isn't on the PATH")
+    monkeypatch.setenv(REQUIRE_TOOLS, "1")
+    # A skip raised here would skip this test, not fail it, so any outcome is caught.
+    with pytest.raises(BaseException, match="INVARITH_TESTS_REQUIRE_TOOLS") as raised:
+        missing("uv isn't on the PATH")
+    assert raised.type is pytest.fail.Exception
+
+
 def for_real(tmp_path: Path, given: Release, address: str) -> dict[str, str]:
     uv = shutil.which("uv")
     if uv is None:
-        pytest.skip("uv isn't on the PATH")
+        missing("uv isn't on the PATH")
+    if required():
+        # In CI, the tests install with the uv customers' jobs do, whatever
+        # setup-uv's inputs do.
+        said = subprocess.run(
+            [uv, "--version"], capture_output=True, text=True, check=True
+        ).stdout.split()
+        if said[1:2] != [pinned_uv()]:
+            pytest.fail(f"uv on the PATH is {' '.join(said)}, not {pinned_uv()}")
     return environment(
         tmp_path,
         given,
@@ -2821,10 +2955,53 @@ def test_a_pinned_package_with_another_hash_isn_t_installed(
 def typescript_for_real(tmp_path: Path, given: Release, address: str) -> dict[str, str]:
     node, npm = shutil.which("node"), shutil.which("npm")
     if node is None or npm is None:
-        pytest.skip("node and npm aren't on the PATH")
+        missing("node and npm aren't on the PATH")
     variables = for_real(tmp_path, given, address)
     variables["INVARITH_PROJECT"] = str(typescript_project(tmp_path))
     return variables
+
+
+def found_nowhere(name: str, *rest: object) -> None:
+    """A stand-in for shutil.which on a PATH that has nothing."""
+
+
+@pytest.mark.parametrize("helper", ["for_real", "typescript_for_real"])
+def test_a_real_install_s_test_fails_without_its_tools_where_ci_requires_them(
+    tmp_path: Path, given: Release, monkeypatch: pytest.MonkeyPatch, helper: str
+) -> None:
+    """Without uv, or node and npm, on the PATH, the helpers every real install's
+    test goes through skip it, and fail it where CI sets `REQUIRE_TOOLS`."""
+    set_up = {"for_real": for_real, "typescript_for_real": typescript_for_real}[helper]
+    monkeypatch.setattr(shutil, "which", found_nowhere)
+    monkeypatch.delenv(REQUIRE_TOOLS, raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        set_up(tmp_path, given, "http://127.0.0.1:1")
+    monkeypatch.setenv(REQUIRE_TOOLS, "1")
+    # A skip raised here would skip this test, not fail it, so any outcome is caught.
+    with pytest.raises(BaseException, match="on the PATH") as raised:
+        set_up(tmp_path, given, "http://127.0.0.1:1")
+    assert raised.type is pytest.fail.Exception
+
+
+def test_a_real_install_runs_on_bootstrap_sh_s_uv_where_ci_requires_it(
+    tmp_path: Path, given: Release, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where CI sets `REQUIRE_TOOLS`, a uv other than the one bootstrap.sh pins
+    fails the test, whatever installed it."""
+    other = tmp_path / "bin" / "uv"
+    other.parent.mkdir()
+    other.write_text("#!/bin/sh\necho 'uv 99.0.0 (abc 2099-01-01)'\n")
+    other.chmod(0o755)
+
+    def found_there(name: str, *rest: object) -> str:
+        return str(other)
+
+    monkeypatch.setattr(shutil, "which", found_there)
+    monkeypatch.setenv(REQUIRE_TOOLS, "1")
+    with pytest.raises(pytest.fail.Exception, match=r"uv 99\.0\.0 .*, not "):
+        for_real(tmp_path, given, "http://127.0.0.1:1")
+    monkeypatch.delenv(REQUIRE_TOOLS)
+    assert for_real(tmp_path, given, "http://127.0.0.1:1")["UV"] == str(other)
 
 
 def test_the_typescript_runtime_installed_and_checked(
