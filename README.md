@@ -135,21 +135,21 @@ GitHub gives a fork's workflows no OIDC token, so invarith doesn't verify a pull
 
 ## What it does
 
-1. **`bootstrap.sh`** downloads uv, at the version it pins, from uv's GitHub releases, and checks it against the SHA-256 it lists. uv then runs `bootstrap.py` on a Python it provides.
+1. **`bootstrap.sh`** downloads uv, at the version it pins, from uv's GitHub releases, and checks it against the SHA-256 it lists. uv then installs a Python 3.15 of its own, under `$RUNNER_TEMP/invarith`, and runs `bootstrap.py` on it, never on a Python it finds in the checkout, such as the project's `.venv`, or on the PATH. Outside a GitHub Actions job, or on a runner other than Linux on x86_64 or arm64, it stops with 2.
 2. **`bootstrap.py`:**
-   1. exits, with a notice, on a pull request from a fork;
+   1. refuses to run under `pull_request_target`, and exits, with a notice, on a pull request from a fork, or one whose head repository GitHub no longer has;
    2. reads the invarith release this action release names, from `release/`;
-   3. finds the project's interpreter, and, for a TypeScript project, one with a `package.json`, its Node.js, for a Java project, one with a Gradle or Maven build file, its JDK, for a C# project, one with a project file, a solution or a `global.json`, its `dotnet`, and for a Go project, one with a `go.mod` or a `go.work`, its `go`. Which files make a project need which runtime, the release's `invarith.json` lists, unless the `skip-languages` input leaves the language out;
-   4. asks the job's OIDC token service for a token for invarith's audience, and invarith's server for short-lived links to that release's packages;
-   5. downloads each package, and checks it against the SHA-256 in `release/`;
-   6. installs them under `$RUNNER_TEMP/invarith`, never into the project's environment:
-      - the CLI and the verifier in a virtual environment of their own;
-      - the Python harness runtime in a directory of their own, for the project's interpreter;
+   3. finds the runtimes the project needs, as the inputs name them: its interpreter; for a TypeScript project, one with a `package.json`, its Node.js; for a Java project, one with a Gradle or Maven build file, its JDK; for a C# project, one with a project file, a solution or a `global.json`, its `dotnet`; and for a Go project, one with a `go.mod` or a `go.work`, its `go`. Which files make a project need which runtime, the release's `invarith.json` lists, unless the `skip-languages` input leaves the language out. A JDK, `dotnet` or `go` left at its input's default and not found leaves that language's tools out, with a warning. A project that needs another language's runtime the step installs needs no interpreter where the `python` input is left at its default and none is found, or the Python runtime can't be installed for it;
+   4. asks the job's OIDC token service for a token for invarith's audience, and invarith's server for short-lived links to the packages of that release the project needs;
+   5. downloads each package, and checks it against the SHA-256 in `release/`, which the server must list for it too;
+   6. installs them under `$RUNNER_TEMP/invarith`, never into the project's environment, and without the job's means of asking for OIDC tokens:
+      - the CLI and the verifier in a virtual environment of their own, on uv's Python 3.15;
+      - the Python harness runtime and its pinned packages in a directory of their own, for the project's interpreter;
       - for a TypeScript project, the TypeScript harness runtime in a directory of its own: its pinned packages, installed by the npm beside the project's Node.js, with `npm ci --ignore-scripts`, and the runtime's own package unpacked beside them;
       - for a Java project, the Java tools' jars in a directory of their own, never on the project's build path, and then the classpath the project's own build gives, where it is;
       - for a C# project, the C# tools' archive, unpacked in a directory of its own, never in the project's build, and then what the project's own build builds, where it is;
       - for a Go project, the Go tools' archive, the Go runtime's source, unpacked in a directory of its own, never in the project's module, and then the modules that hold the project, downloaded and built where it is;
-   7. runs `invarith check`, whose exit code is the step's: 0 for success or neutral, 1 for failure, and 2 when the run can't be checked.
+   7. runs `invarith check`, the one command it gives the job's means of asking for OIDC tokens, which the check signs in with. The check's exit code is the step's: 0 for success or neutral, or with no contract to check, 1 for failure, and 2 when the run can't be checked. Where `bootstrap.py` stops before then, it exits with 2, saying why.
 
 Nothing is resolved from a package index. The third-party packages the tools need are pinned in `release/`, each with its hashes, and installed with `--require-hashes`, or, for the TypeScript runtime, each with its integrity, in an npm lockfile, which `npm ci` installs as written, running none of their install scripts; invarith's own packages are installed only once their SHA-256s check out. The Java runtime's jar holds its one third-party dependency shaded into it, at the version invarith's build pins: ASM, from v0.11.0 on, and Byte Buddy before (invarith/backend's decision D102).
 

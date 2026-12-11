@@ -8,9 +8,10 @@ PATH (bootstrap.sh), with Python's standard library only. In order:
 
 1. **Which event.** Under `pull_request_target`, it refuses to run: that event runs
    with the base repository's permissions, so it would run a fork's code with them. A
-   pull request from a fork exits here, with a notice, before asking for a token:
-   GitHub gives a fork's workflows none, and invarith's App posts a neutral check run
-   saying the pull request wasn't verified.
+   pull request from a fork, or one whose head repository GitHub no longer has,
+   exits here, with a notice, before asking for a token: GitHub gives a fork's
+   workflows none, and invarith's App posts a neutral check run saying the pull
+   request wasn't verified.
 2. **The release** this action release names, from `release/`: `invarith.json`, the
    invarith release's version and each package's SHA-256, and `cli.txt` and
    `runtime.txt`, the third-party packages the tools need, pinned with their hashes.
@@ -34,9 +35,11 @@ PATH (bootstrap.sh), with Python's standard library only. In order:
    `dotnet`, and a Go project its `go`, if the workflow sets the `java`, `dotnet` or
    `go` input; left at its default, with none found, the language's tools
    aren't installed, with a warning, since the project's build files needn't mean
-   its claims are bound in that language, and the project needs an interpreter as
-   a Python project does. Each needs no interpreter if the `python` input is its
-   default and isn't found.
+   its claims are bound in that language. A project that needs another language's
+   runtime the step installs needs no interpreter if the `python` input is its
+   default and isn't found, or the Python runtime can't be installed for it (step
+   6); one that needs none needs an interpreter, as a Python project does, and with
+   none, the step stops, saying what it didn't find.
 4. **The job's OIDC token,** for invarith's audience, and with it, the Run API's
    short-lived links to the release's packages (`GET /v1/releases/{version}`).
 5. **The packages,** each downloaded and checked against the SHA-256 the release
