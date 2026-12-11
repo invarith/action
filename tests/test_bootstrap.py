@@ -3329,14 +3329,23 @@ def test_bootstrap_sh_never_runs_the_project_s_python(
     for 3.15, uv would take the .venv, even with `--managed-python`. Nor does a
     UV_PYTHON_PREFERENCE, which uv refuses beside `--managed-python`, stop the step,
     or the job's PYTHONPATH put a module of the checkout's before the standard
-    library's. It installs no Python where uv's own directory of them holds 3.15, as
-    CI's does; elsewhere, it installs 3.15 there."""
+    library's. 3.15 is installed in the step's own directory of Pythons, under
+    tmp_path, before the step runs, as a second run in a job finds it, with its
+    download kept in uv's cache for the next run; nothing is written in uv's own
+    directory of Pythons, whose links to each release an install rewrites."""
     uv = for_real(tmp_path, given, "http://127.0.0.1:1")["UV"]
-    pythons = subprocess.run(
-        [uv, "python", "dir"], capture_output=True, text=True, check=True
+    cache = subprocess.run(
+        [uv, "cache", "dir"], capture_output=True, text=True, check=True
     ).stdout.strip()
+    pythons = tmp_path / "runner" / "invarith" / "python"
+    own = {
+        **{k: v for k, v in os.environ.items() if k != "UV_PYTHON_PREFERENCE"},
+        "UV_PYTHON_INSTALL_DIR": str(pythons),
+        "UV_PYTHON_CACHE_DIR": str(Path(cache) / "python-downloads"),
+    }
     subprocess.run(
-        [uv, "python", "install", "--no-config", "--no-bin", "--quiet", "3.15"],
+        [uv, "python", "install", "--no-config", "--no-bin", "--no-progress", "3.15"],
+        env=own,
         check=True,
     )
     checkout = tmp_path / "checkout"
@@ -3352,6 +3361,7 @@ def test_bootstrap_sh_never_runs_the_project_s_python(
             "3.15",
             str(checkout / ".venv"),
         ],
+        env=own,
         check=True,
     )
     probe = tmp_path / "probe.txt"
@@ -3365,10 +3375,6 @@ def test_bootstrap_sh_never_runs_the_project_s_python(
     action.mkdir()
     shutil.copy2(Path(bootstrap.__file__).parent / "bootstrap.sh", action)
     (action / "bootstrap.py").write_text(STAND_IN_BOOTSTRAP)
-    # uv's own directory of Pythons stands in for the step's, so the .venv is built on
-    # the Python the step installs, and the step downloads none.
-    (tmp_path / "runner" / "invarith").mkdir(parents=True)
-    (tmp_path / "runner" / "invarith" / "python").symlink_to(pythons)
     # A module of the checkout's that the job's PYTHONPATH would put before the
     # standard library's.
     shadow = checkout / "json.py"
@@ -3393,7 +3399,7 @@ def test_bootstrap_sh_never_runs_the_project_s_python(
     )
     ran = json.loads((runner / "ran.json").read_text())
     assert ran["venv"] is False
-    assert Path(ran["executable"]).resolve().is_relative_to(Path(pythons).resolve())
+    assert Path(ran["executable"]).resolve().is_relative_to(pythons.resolve())
     assert ran["bearer"] == JOB_BEARER
     assert not probe.exists()
     assert not (tmp_path / "shadowed").exists()
