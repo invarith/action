@@ -900,6 +900,18 @@ def test_the_server_lists_another_checksum(tmp_path: Path, given: Release) -> No
     assert f"another SHA-256 for {name}" in said
 
 
+def test_a_file_the_step_can_t_write_stops_it(tmp_path: Path, given: Release) -> None:
+    """As a full disk would: with 2, and what failed, not a traceback and 1, which is
+    the exit code of a run that failed."""
+    blocked = tmp_path / "not-a-directory"
+    blocked.write_text("")
+    variables = environment(tmp_path, given, RUNNER_TEMP=str(blocked))
+    code, said = bootstrapped(variables, Network(given), Commands())
+    assert code == 2
+    assert said.startswith("::error title=invarith::The step couldn't go on: ")
+    assert str(blocked / "invarith") in said
+
+
 def test_a_download_that_doesn_t_match(tmp_path: Path, given: Release) -> None:
     """The server's list matches the release, but the file downloaded doesn't."""
     network = Network(given)

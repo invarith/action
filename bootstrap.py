@@ -371,6 +371,14 @@ def main(
     except Stop as error:
         print(f"::error title=invarith::{_escaped(str(error))}", file=out)
         return 2
+    except OSError as error:
+        # A file the step writes, such as on a full disk, or a command it can't start:
+        # the tools can't be had, so it stops as for a Stop, saying what failed. The
+        # error names a local path, never a link, since fetch makes Stops of the
+        # network's.
+        said = f"The step couldn't go on: {error}"
+        print(f"::error title=invarith::{_escaped(said)}", file=out)
+        return 2
 
 
 def bootstrap(
