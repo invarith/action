@@ -219,6 +219,14 @@ After that, with the ruleset's ID from `gh api repos/invarith/action/rulesets`:
 gh api -X PUT repos/invarith/action/rulesets/<id> --input .github/rulesets/action-main.json
 ```
 
+`.github/rulesets/action-tags.json` defines the ruleset "Release tags": no one can update or delete a tag matching `refs/tags/v*`, the release tags workflows pin the action to, and no one can bypass it. Creating a tag stays allowed, so the release workflow still tags each release. A release that's wrong is replaced with a new version, never by moving its tag. It's applied, and updated, as the first is, with its own file:
+
+```bash
+gh api -X POST repos/invarith/action/rulesets --input .github/rulesets/action-tags.json
+```
+
+`tests/test_rulesets.py` checks what each ruleset protects.
+
 Dependabot updates the actions every workflow uses, CI's and the release workflow's, weekly (`.github/dependabot.yml`). The rest changes by hand: uv's version and checksums in `bootstrap.sh`, and with them its version in each workflow's `setup-uv` and the floor of `pyproject.toml`'s `required-version`, which `tests/test_workflows.py` checks against it; the Python release, `--python 3.15` in `bootstrap.sh` and `.github/workflows/release.yml` and `requires-python` in `pyproject.toml`; the development tools `uv.lock` pins; and the Node.js release CI sets up, `node-version` in `.github/workflows/ci.yml`, which follows the one invarith/backend's `adapters/typescript/image/Dockerfile` holds.
 
 ## Licence
