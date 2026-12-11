@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 import pytest
 
@@ -2662,10 +2662,34 @@ def served(given: Release) -> Iterator[str]:
         yield address
 
 
+# Set in CI, so a test that installs for real fails where what it needs is missing,
+# rather than skip and pass with the install untested (.github/workflows/ci.yml).
+REQUIRE_TOOLS = "INVARITH_TESTS_REQUIRE_TOOLS"
+
+
+def missing(reason: str) -> NoReturn:
+    """Skip a test whose tools aren't on the PATH, or fail it where `REQUIRE_TOOLS`
+    is set."""
+    if os.environ.get(REQUIRE_TOOLS):
+        pytest.fail(f"{reason}, and {REQUIRE_TOOLS} is set")
+    pytest.skip(reason)
+
+
+def test_a_missing_tool_skips_a_test_unless_ci_requires_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(REQUIRE_TOOLS, raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        missing("uv isn't on the PATH")
+    monkeypatch.setenv(REQUIRE_TOOLS, "1")
+    with pytest.raises(pytest.fail.Exception, match="INVARITH_TESTS_REQUIRE_TOOLS"):
+        missing("uv isn't on the PATH")
+
+
 def for_real(tmp_path: Path, given: Release, address: str) -> dict[str, str]:
     uv = shutil.which("uv")
     if uv is None:
-        pytest.skip("uv isn't on the PATH")
+        missing("uv isn't on the PATH")
     return environment(
         tmp_path,
         given,
@@ -2736,7 +2760,7 @@ def test_a_pinned_package_with_another_hash_isn_t_installed(
 def typescript_for_real(tmp_path: Path, given: Release, address: str) -> dict[str, str]:
     node, npm = shutil.which("node"), shutil.which("npm")
     if node is None or npm is None:
-        pytest.skip("node and npm aren't on the PATH")
+        missing("node and npm aren't on the PATH")
     variables = for_real(tmp_path, given, address)
     variables["INVARITH_PROJECT"] = str(typescript_project(tmp_path))
     return variables
