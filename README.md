@@ -236,6 +236,10 @@ gh api -X PUT repos/invarith/action/rulesets/<id> --input .github/rulesets/actio
 
 Dependabot updates the actions every workflow uses, CI's and the release workflow's, weekly (`.github/dependabot.yml`). The rest changes by hand: uv's version and checksums in `bootstrap.sh`, and with them its version in each workflow's `setup-uv` and the floor of `pyproject.toml`'s `required-version`, which `tests/test_workflows.py` checks against it; the Python release, the `3.15` of `bootstrap.sh`'s `uv python install` and `uv python find` and their messages, `CLI_PYTHON` in `bootstrap.py`, `--python 3.15` in `.github/workflows/release.yml`, and `requires-python` in `pyproject.toml`; the development tools `uv.lock` pins; and the Node.js release CI sets up, `node-version` in `.github/workflows/ci.yml`, which follows the one invarith/backend's `adapters/typescript/image/Dockerfile` holds.
 
+## Reporting a vulnerability
+
+Please report a security vulnerability in invarith privately, not in an issue: [`SECURITY.md`](SECURITY.md) says how, and what to expect.
+
 ## Licence
 
 Apache-2.0. See [LICENSE](LICENSE).
