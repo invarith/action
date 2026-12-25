@@ -55,8 +55,10 @@ If you make a good-faith effort to follow this policy while you look for and rep
 - we waive any restriction in our terms or licences that would otherwise prohibit it, such as on analysing our tools;
 - we consider it authorized under anti-circumvention laws, such as the US Digital Millennium Copyright Act, and we won't bring a claim against you under them for it.
 
+This authorizes research on invarith only. We can't authorize research on anyone else's systems, such as the providers invarith runs on, or another customer's repositories.
+
 A good-faith effort means that you:
 
-- test only against your own accounts, repositories and installations of the App, and don't access, change or delete what belongs to anyone else; if you come across someone else's code or data, stop, tell us, and don't keep it;
+- test only against your own accounts, repositories and installations of the App, and the website's public pages, and don't access, change or delete what belongs to anyone else; if you come across someone else's code or data, stop, tell us, and don't keep it;
 - don't harm the service, or the people who use it: no denial-of-service testing, spam, or social engineering of our people or our customers;
 - report the vulnerability to us promptly, and keep it confidential as this policy asks.
