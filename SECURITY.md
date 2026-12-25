@@ -18,7 +18,7 @@ How invarith configures and uses the cloud, hosting and model providers it runs 
 Report it in either of these ways:
 
 - **By email,** to [security@invarith.ai](mailto:security@invarith.ai).
-- **Through GitHub's private vulnerability reporting,** on this repository: [report a vulnerability](https://github.com/invarith/action/security/advisories/new) on its **Security** tab. Your report stays private, to you and to this repository's maintainers, until we publish an advisory for it.
+- **Through GitHub's private vulnerability reporting,** on this repository: [report a vulnerability](https://github.com/invarith/action/security/advisories/new) on its **Security** tab. Your report stays private, to you, this repository's admins and the people they add to it, until we publish an advisory for it.
 
 Please include:
 
@@ -45,7 +45,7 @@ Once a vulnerability is fixed, we publish a security advisory on this repository
 
 ## Credit
 
-If you'd like, we credit you by name in the advisory. We don't pay for reports.
+If you'd like, we credit you by name in the advisory. A report made through GitHub comes with a credit GitHub offers you, which you can accept or decline. We don't pay for reports.
 
 ## Safe harbour
 
@@ -55,10 +55,10 @@ If you make a good-faith effort to follow this policy while you look for and rep
 - we waive any restriction in our terms or licences that would otherwise prohibit it, such as on analysing our tools;
 - we consider it authorized under anti-circumvention laws, such as the US Digital Millennium Copyright Act, and we won't bring a claim against you under them for it.
 
-This authorizes research on invarith only. We can't authorize research on anyone else's systems, such as the providers invarith runs on, or another customer's repositories.
+Using the services invarith runs on as an ordinary user or customer, to test invarith and how it configures and uses them, is research on invarith. Research on those providers' own products and infrastructure, or on anyone else's systems or repositories, isn't, and we can't authorize it.
 
 A good-faith effort means that you:
 
-- test only against your own accounts, repositories and installations of the App, and the website's public pages, and don't access, change or delete what belongs to anyone else; if you come across someone else's code or data, stop, tell us, and don't keep it;
+- test only against your own accounts, repositories and installations of the App, and the website, invarith.ai, sending its contact form no more than a few test submissions; don't access, change or delete what belongs to anyone else, and if you come across someone else's code or data, stop, tell us, and don't keep it, nor any secret of ours beyond what you need to show the vulnerability;
 - don't harm the service, or the people who use it: no denial-of-service testing, spam, or social engineering of our people or our customers;
 - report the vulnerability to us promptly, and keep it confidential as this policy asks.
