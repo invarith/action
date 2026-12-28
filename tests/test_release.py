@@ -564,6 +564,115 @@ def test_the_notes(release: Path) -> None:
     )
 
 
+def test_the_notes_start_with_the_release_s_changelog_section(release: Path) -> None:
+    """Where the release holds `changelog.md`, its notes start with it, then a rule,
+    then the notes as they are without it."""
+    without = notes(release)
+    (release / "changelog.md").write_text(
+        "\n### What's new\n\n- A flag.\n\n### What to do\n\n- Upgrade.\n\n",
+        encoding="utf-8",
+    )
+    assert notes(release) == (
+        "### What's new\n\n- A flag.\n\n### What to do\n\n- Upgrade.\n\n---\n\n"
+        + without
+    )
+
+
+def test_an_empty_changelog_section_adds_nothing(release: Path) -> None:
+    without = notes(release)
+    (release / "changelog.md").write_text("\n\n", encoding="utf-8")
+    assert notes(release) == without
+
+
+def at_version(release: Path, at: str) -> Path:
+    """The release, naming another version."""
+    named = json.loads((release / "invarith.json").read_text())
+    named["version"] = at
+    (release / "invarith.json").write_text(json.dumps(named))
+    return release
+
+
+@pytest.mark.parametrize("at", ["0.13.1", "0.14.0", "1.0.0"])
+@pytest.mark.parametrize("text", [None, "", "\n \n"], ids=["none", "empty", "blank"])
+def test_a_release_after_0_13_0_needs_its_changelog_section(
+    release: Path, at: str, text: str | None
+) -> None:
+    """Each invarith release after 0.13.0 attaches `changelog.md`, so a release
+    pull request that downloaded the files without it fails CI, which calls
+    notes(), and the release workflow's notes."""
+    at_version(release, at)
+    if text is not None:
+        (release / "changelog.md").write_text(text, encoding="utf-8")
+    missing = rf"^release/changelog\.md is missing or empty: invarith {re.escape(at)}'s"
+    with pytest.raises(NotARelease, match=missing):
+        notes(release)
+
+
+def test_a_release_up_to_0_13_0_needs_none(release: Path) -> None:
+    assert notes(at_version(release, "0.13.0")).startswith("invarith/action v0.13.0")
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "[claim states](../concepts/claims.md#claim-states)",
+        "[claim states](#claim-states)",
+        "[claim states]( <claims.md> )",
+        "![a figure](figure.png)",
+        "[claim states][states]\n\n[states]: ../concepts/claims.md",
+        '<a href="claims.md">claim states</a>',
+        "<img src='figure.png'>",
+    ],
+    ids=[
+        "a page",
+        "a fragment",
+        "in angle brackets",
+        "an image",
+        "a reference definition",
+        "an HTML link",
+        "an HTML image",
+    ],
+)
+def test_a_changelog_section_with_a_relative_link(release: Path, link: str) -> None:
+    """On the release's page, and in a pull request in a customer's repository
+    that quotes the notes, a relative target resolves against that page, so the
+    notes refuse it, naming the file's line."""
+    (release / "changelog.md").write_text(
+        f"\n### What's new\n\n- See {link}.\n", encoding="utf-8"
+    )
+    line = 4 + link[: link.find("]:")].count("\n") if "]:" in link else 4
+    with pytest.raises(NotARelease, match=rf"^release/changelog\.md's line {line} "):
+        notes(release)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See [the docs](https://invarith.ai/docs/) or <https://invarith.ai>.",
+        "Mail [us](mailto:support@example.com).",
+        "[docs]: https://invarith.ai/docs/",
+        '[the docs]( <https://invarith.ai/docs/> ) and <a href= "https://invarith.ai">',
+        "A note.[^1]\n\n[^1]: Its text.",
+        "The code `[x](y)` names no link.",
+        "```markdown\n[x](y)\n```",
+        "~~~~\n<img src='y.png'>\n~~~~",
+    ],
+    ids=[
+        "absolute",
+        "mailto",
+        "an absolute reference definition",
+        "absolute after spaces",
+        "a footnote",
+        "a code span",
+        "a backtick fence",
+        "a tilde fence",
+    ],
+)
+def test_a_changelog_section_with_no_relative_link(release: Path, text: str) -> None:
+    (release / "changelog.md").write_text(text + "\n", encoding="utf-8")
+    assert notes(release).startswith(text + "\n\n---\n\n")
+
+
 def test_the_notes_with_the_typescript_runtime(release: Path) -> None:
     """The runtime's npm package is among invarith's packages, and the packages its
     lockfile pins are listed with the platforms they're for."""

@@ -19,9 +19,10 @@ the workflow agree, once CI has passed on a push, or when run by hand:
 - `release_notes.py latest <version>` prints `true` if the version is newer than
   every version tagged, so its release is marked Latest, and `false` otherwise;
 - `release_notes.py notes --release <directory>` prints the release's notes:
-  invarith's packages with their SHA-256s, and the third-party packages pinned for
-  the CLI and the runtimes, the TypeScript runtime's from its npm lockfile, if the
-  release holds it.
+  first, where the release holds `changelog.md`, its section of invarith's customer
+  changelog, what it changes for a customer, then a rule; then invarith's packages
+  with their SHA-256s, and the third-party packages pinned for the CLI and the
+  runtimes, the TypeScript runtime's from its npm lockfile, if the release holds it.
 
 `version`, `untagged` and `notes` read this checkout's `release/` without
 `--release`, and `version` prints the version alone, for a person checking it.
@@ -44,6 +45,27 @@ REMOTE = "origin"
 LISTING_TIMEOUT = 60
 WAITS: tuple[float, ...] = (5, 15)
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+
+# The last invarith release that attaches no `changelog.md`: each one after it does.
+LAST_WITHOUT_CHANGELOG = (0, 13, 0)
+# A target with a scheme, such as `https:`: an absolute URL.
+_SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*:"
+# Where a link's or an image's target starts, in Markdown or HTML, if it has no
+# scheme: a relative one, such as `../concepts/claims.md` or `#claim-states`. The
+# target starts after any spaces, and `<` or a quote, so a match can't stop short
+# of it. A footnote, `[^1]: ...`, is no link reference definition.
+_RELATIVE_TARGET = re.compile(
+    rf"\]\([ \t]*<?(?![ \t<]|{_SCHEME})"
+    rf"|^ {{0,3}}\[(?!\^)[^\]\n]+\]:[ \t]*<?(?![ \t<]|{_SCHEME})"
+    rf"|\b(?:href|src)[ \t]*=[ \t]*[\"']?(?![ \t\"']|{_SCHEME})",
+    re.MULTILINE | re.IGNORECASE,
+)
+# Code, whose text is never a link: a fenced block, to its closing fence or the end,
+# or a code span.
+_CODE = re.compile(
+    r"^ {0,3}(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)|(`+)(?!`).+?(?<!`)\2(?!`)",
+    re.MULTILINE | re.DOTALL,
+)
 
 # A pinned requirement as `uv export` writes it: its name and version, at the start
 # of a line.
@@ -79,12 +101,49 @@ def version(directory: Path | None = None) -> str | None:
     return given
 
 
+def changelog(directory: Path | None = None) -> str | None:
+    """The release's section of invarith's customer changelog, from `changelog.md`,
+    without the blank lines at either end, or None for an invarith release up to
+    0.13.0 that holds none, as those releases don't attach one.
+
+    Each release after 0.13.0 attaches one, so it's refused without it. So is one
+    that links to a relative target, such as another page of the customer changelog's
+    docs: on the release's page, and in a pull request in a customer's repository
+    that quotes the notes, it would resolve against that page."""
+    directory = directory or RELEASE
+    at = version(directory)
+    attached = directory / "changelog.md"
+    text = attached.read_text(encoding="utf-8") if attached.exists() else ""
+    section = text.strip("\n")
+    if not section.strip():
+        if at is not None and _parts(at) > LAST_WITHOUT_CHANGELOG:
+            raise NotARelease(
+                f"release/changelog.md is missing or empty: invarith {at}'s release "
+                "attaches it, with the release's section of the customer changelog."
+            )
+        return None
+    # Code blanked out, keeping its newlines, so a line's number is the file's.
+    shown = _CODE.sub(lambda code: re.sub(r"[^\n]", " ", code.group()), section)
+    if found := _RELATIVE_TARGET.search(shown):
+        before = len(text) - len(text.lstrip("\n"))
+        line = before + section.count("\n", 0, found.start()) + 1
+        raise NotARelease(
+            f"release/changelog.md's line {line} links to a relative target, which "
+            "would resolve against the release's page: the section of invarith's "
+            "customer changelog in its notes links to absolute URLs only."
+        )
+    return section
+
+
 def notes(directory: Path | None = None) -> str:
-    """The release's notes, in GitHub's Markdown."""
+    """The release's notes, in GitHub's Markdown, starting with its section of
+    invarith's customer changelog where the release holds one, as Dependabot's pull
+    requests that move a workflow to the release quote them."""
     directory = directory or RELEASE
     at = version(directory)
     if at is None:
         raise NotARelease("There's no release/invarith.json.")
+    changes = changelog(directory)
     named = json.loads((directory / "invarith.json").read_text())
     packages = (
         named["packages"]
@@ -94,6 +153,8 @@ def notes(directory: Path | None = None) -> str:
         | named.get("go_tools", {})
     )
     lines = [
+        # A rule, so the notes' own text doesn't render as the section's last part.
+        *([changes, "", "---", ""] if changes else []),
         f"invarith/action v{at} runs invarith {at}: it downloads invarith's "
         "packages below, checks each against its SHA-256, and installs them with "
         "the third-party packages pinned below, each checked against its hashes.",
