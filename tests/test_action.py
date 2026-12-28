@@ -11,7 +11,7 @@ def test_the_server_defaults_to_invarith_s_own_name() -> None:
     invarith/backend serves through a load balancer (its decision D209), not at
     the Cloud Run address it has besides."""
     server = re.search(
-        r"\n  server:\n(?:    .*\n|      .*\n)*?    default: (\S+)\n",
+        r"\n  server:\n(?:    .*\n)*?    default: (\S+)\n",
         ACTION.read_text(),
     )
     assert server is not None
