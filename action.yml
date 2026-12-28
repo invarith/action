@@ -10,7 +10,7 @@ inputs:
     description: >-
       The invarith server's address: an https address, or http on this machine.
     required: false
-    default: https://api-vrykmtpcja-uc.a.run.app
+    default: https://api.invarith.ai
   minutes:
     description: >-
       The check's time, in minutes, a finite number above 0. Each in-place build of a Java,
