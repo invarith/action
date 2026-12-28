@@ -46,6 +46,27 @@ LISTING_TIMEOUT = 60
 WAITS: tuple[float, ...] = (5, 15)
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
+# The last invarith release that attaches no `changelog.md`: each one after it does.
+LAST_WITHOUT_CHANGELOG = (0, 13, 0)
+# A target with a scheme, such as `https:`: an absolute URL.
+_SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*:"
+# Where a link's or an image's target starts, in Markdown or HTML, if it has no
+# scheme: a relative one, such as `../concepts/claims.md` or `#claim-states`. The
+# target starts after any spaces, and `<` or a quote, so a match can't stop short
+# of it. A footnote, `[^1]: ...`, is no link reference definition.
+_RELATIVE_TARGET = re.compile(
+    rf"\]\([ \t]*<?(?![ \t<]|{_SCHEME})"
+    rf"|^ {{0,3}}\[(?!\^)[^\]\n]+\]:[ \t]*<?(?![ \t<]|{_SCHEME})"
+    rf"|\b(?:href|src)[ \t]*=[ \t]*[\"']?(?![ \t\"']|{_SCHEME})",
+    re.MULTILINE | re.IGNORECASE,
+)
+# Code, whose text is never a link: a fenced block, to its closing fence or the end,
+# or a code span.
+_CODE = re.compile(
+    r"^ {0,3}(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)|(`+)(?!`).+?(?<!`)\2(?!`)",
+    re.MULTILINE | re.DOTALL,
+)
+
 # A pinned requirement as `uv export` writes it: its name and version, at the start
 # of a line.
 _PINNED = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)", re.MULTILINE)
@@ -82,12 +103,36 @@ def version(directory: Path | None = None) -> str | None:
 
 def changelog(directory: Path | None = None) -> str | None:
     """The release's section of invarith's customer changelog, from `changelog.md`,
-    without the blank lines at either end, or None where the release holds none, as
-    invarith's releases before it began attaching one don't."""
-    attached = (directory or RELEASE) / "changelog.md"
-    if not attached.exists():
+    without the blank lines at either end, or None for an invarith release up to
+    0.13.0 that holds none, as those releases don't attach one.
+
+    Each release after 0.13.0 attaches one, so it's refused without it. So is one
+    that links to a relative target, such as another page of the customer changelog's
+    docs: on the release's page, and in a pull request in a customer's repository
+    that quotes the notes, it would resolve against that page."""
+    directory = directory or RELEASE
+    at = version(directory)
+    attached = directory / "changelog.md"
+    text = attached.read_text(encoding="utf-8") if attached.exists() else ""
+    section = text.strip("\n")
+    if not section.strip():
+        if at is not None and _parts(at) > LAST_WITHOUT_CHANGELOG:
+            raise NotARelease(
+                f"release/changelog.md is missing or empty: invarith {at}'s release "
+                "attaches it, with the release's section of the customer changelog."
+            )
         return None
-    return attached.read_text(encoding="utf-8").strip("\n") or None
+    # Code blanked out, keeping its newlines, so a line's number is the file's.
+    shown = _CODE.sub(lambda code: re.sub(r"[^\n]", " ", code.group()), section)
+    if found := _RELATIVE_TARGET.search(shown):
+        before = len(text) - len(text.lstrip("\n"))
+        line = before + section.count("\n", 0, found.start()) + 1
+        raise NotARelease(
+            f"release/changelog.md's line {line} links to a relative target, which "
+            "would resolve against the release's page: the section of invarith's "
+            "customer changelog in its notes links to absolute URLs only."
+        )
+    return section
 
 
 def notes(directory: Path | None = None) -> str:
