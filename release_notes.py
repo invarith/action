@@ -19,9 +19,10 @@ the workflow agree, once CI has passed on a push, or when run by hand:
 - `release_notes.py latest <version>` prints `true` if the version is newer than
   every version tagged, so its release is marked Latest, and `false` otherwise;
 - `release_notes.py notes --release <directory>` prints the release's notes:
-  invarith's packages with their SHA-256s, and the third-party packages pinned for
-  the CLI and the runtimes, the TypeScript runtime's from its npm lockfile, if the
-  release holds it.
+  first, where the release holds `changelog.md`, its section of invarith's customer
+  changelog, what it changes for a customer, then a rule; then invarith's packages
+  with their SHA-256s, and the third-party packages pinned for the CLI and the
+  runtimes, the TypeScript runtime's from its npm lockfile, if the release holds it.
 
 `version`, `untagged` and `notes` read this checkout's `release/` without
 `--release`, and `version` prints the version alone, for a person checking it.
@@ -79,12 +80,25 @@ def version(directory: Path | None = None) -> str | None:
     return given
 
 
+def changelog(directory: Path | None = None) -> str | None:
+    """The release's section of invarith's customer changelog, from `changelog.md`,
+    without the blank lines at either end, or None where the release holds none, as
+    invarith's releases before it began attaching one don't."""
+    attached = (directory or RELEASE) / "changelog.md"
+    if not attached.exists():
+        return None
+    return attached.read_text(encoding="utf-8").strip("\n") or None
+
+
 def notes(directory: Path | None = None) -> str:
-    """The release's notes, in GitHub's Markdown."""
+    """The release's notes, in GitHub's Markdown, starting with its section of
+    invarith's customer changelog where the release holds one, as Dependabot's pull
+    requests that move a workflow to the release quote them."""
     directory = directory or RELEASE
     at = version(directory)
     if at is None:
         raise NotARelease("There's no release/invarith.json.")
+    changes = changelog(directory)
     named = json.loads((directory / "invarith.json").read_text())
     packages = (
         named["packages"]
@@ -94,6 +108,8 @@ def notes(directory: Path | None = None) -> str:
         | named.get("go_tools", {})
     )
     lines = [
+        # A rule, so the notes' own text doesn't render as the section's last part.
+        *([changes, "", "---", ""] if changes else []),
         f"invarith/action v{at} runs invarith {at}: it downloads invarith's "
         "packages below, checks each against its SHA-256, and installs them with "
         "the third-party packages pinned below, each checked against its hashes.",

@@ -564,6 +564,26 @@ def test_the_notes(release: Path) -> None:
     )
 
 
+def test_the_notes_start_with_the_release_s_changelog_section(release: Path) -> None:
+    """Where the release holds `changelog.md`, its notes start with it, then a rule,
+    then the notes as they are without it."""
+    without = notes(release)
+    (release / "changelog.md").write_text(
+        "\n### What's new\n\n- A flag.\n\n### What to do\n\n- Upgrade.\n\n",
+        encoding="utf-8",
+    )
+    assert notes(release) == (
+        "### What's new\n\n- A flag.\n\n### What to do\n\n- Upgrade.\n\n---\n\n"
+        + without
+    )
+
+
+def test_an_empty_changelog_section_adds_nothing(release: Path) -> None:
+    without = notes(release)
+    (release / "changelog.md").write_text("\n\n", encoding="utf-8")
+    assert notes(release) == without
+
+
 def test_the_notes_with_the_typescript_runtime(release: Path) -> None:
     """The runtime's npm package is among invarith's packages, and the packages its
     lockfile pins are listed with the platforms they're for."""

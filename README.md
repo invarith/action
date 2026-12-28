@@ -165,14 +165,16 @@ Each release of this action runs one invarith release, and has its version: `inv
 - **`runtime.txt`:** the third-party packages the Python harness runtime needs, such as Hypothesis, pinned the same way;
 - **`typescript-runtime-lock.json`,** in a release that holds the TypeScript runtime: the third-party npm packages the TypeScript runtime needs, such as tsx and fast-check, as an npm lockfile, each pinned to a version, with the npm registry's URL for it and its integrity (invarith/backend's decision D82).
 
+- **`changelog.md`,** in a release after invarith 0.13.0: the release's section of invarith's customer changelog, what it changes for a customer, which the release's notes start with.
+
 `cli.txt` and `runtime.txt` are in the requirements format `uv export` writes.
 
-invarith's release workflow writes the four files and attaches them to invarith's own release. To make the matching release here:
+invarith's release workflow writes the files and attaches them to invarith's own release. To make the matching release here:
 
 1. On a branch from `main`, download them into `release/`:
 
    ```bash
-   gh release download vX.Y.Z --repo invarith/backend --dir release --clobber --pattern invarith.json --pattern cli.txt --pattern runtime.txt --pattern typescript-runtime-lock.json
+   gh release download vX.Y.Z --repo invarith/backend --dir release --clobber --pattern invarith.json --pattern cli.txt --pattern runtime.txt --pattern typescript-runtime-lock.json --pattern changelog.md
    ```
 
 2. Open a pull request, "Release invarith X.Y.Z", and merge it once CI passes. CI checks the files (`tests/test_release.py`).
