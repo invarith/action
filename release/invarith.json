@@ -1,28 +1,28 @@
 {
-  "version": "0.12.0",
+  "version": "0.13.0",
   "packages": {
-    "invarith_adapter_csharp-0.12.0-py3-none-any.whl": "dde9a0b6fa2575337c257c372e5cf64e754515c160ef1988ad93d7e00f0a8d0b",
-    "invarith_adapter_go-0.12.0-py3-none-any.whl": "f1da646ce91c935dea0a21a296cae51436fbc7372a890a47d7b9ffd3181348b2",
-    "invarith_adapter_java-0.12.0-py3-none-any.whl": "216ae6911c34db5b420a9bcb7de37e5933591da560cf6f7b01a05dde4fbaa3be",
-    "invarith_adapter_python-0.12.0-py3-none-any.whl": "c90f0e26124778443407873f591c6f7deaad50a300eb3d471e631b186fb0add7",
-    "invarith_adapter_typescript-0.12.0-py3-none-any.whl": "7e48b8f1d16ec466ebab128e85f15146b37d434ccea93863ba6f1a2bc851a245",
-    "invarith_cli-0.12.0-py3-none-any.whl": "71b6dcfdc8bf494790d5030e0a654bc797e3e8bc6e3a81fa7c231b7b569351cd",
-    "invarith_core-0.12.0-py3-none-any.whl": "f5faf891225b789e850b59f269438db2f0b9da223a0b4a2791d1360eb091a49c",
-    "invarith_runtime-0.12.0-py3-none-any.whl": "d879ad20785d159a0071ee538091d24e6291918f0826993975cb2bea0e0b9b6f",
-    "invarith_verifier-0.12.0-py3-none-any.whl": "f447fff6b32cb5b73486669a9c96b0dc4ec4998df31cca9c7c6a49b253d2f261"
+    "invarith_adapter_csharp-0.13.0-py3-none-any.whl": "f1c0068a58d4fc62fdfcd6f418a91e6fc585026c0a760aa93b51c9f886795c16",
+    "invarith_adapter_go-0.13.0-py3-none-any.whl": "85d0aa5dacbf1056b0ae7a539cebf3bcfbe87ac7b70242b598604c19457b3209",
+    "invarith_adapter_java-0.13.0-py3-none-any.whl": "eaaf9b4ad5dbbb6761de966dc952ac8d6dc2d2f5a5d21b9fe28940568fa12255",
+    "invarith_adapter_python-0.13.0-py3-none-any.whl": "33a3402a2536e9543419e11c2b79e7247e1289d31c397804eb8679920ab0ef9d",
+    "invarith_adapter_typescript-0.13.0-py3-none-any.whl": "c3055a227f71229d67d4b7f178262425e3c06e37d03af99e1811789bde7f48d9",
+    "invarith_cli-0.13.0-py3-none-any.whl": "dbc2faa9d2a2ff34b3bb4e7072369b0bd63a7ab61ce243c63cdf91e5fb11bcba",
+    "invarith_core-0.13.0-py3-none-any.whl": "2fb17812a2adbe21211d4393fd10801fb53d1f43403362d782885734b7a80e59",
+    "invarith_runtime-0.13.0-py3-none-any.whl": "03834cf207976bce0e735bc40c208ab1647aed5260557ec1209ec96ba092a5a2",
+    "invarith_verifier-0.13.0-py3-none-any.whl": "53a8135fab899eead9652ca46633ed4f44f777d1da6b06365a92d21e67bca0d8"
   },
   "typescript_runtime": {
-    "invarith-typescript-runtime-0.12.0.tgz": "0148772f2957ba42ce3a4b0e1bde71eb00cd5c401f54fbb0f43e31d3eb2237ce"
+    "invarith-typescript-runtime-0.13.0.tgz": "e9144a7ed175ced2ecd46cd31da6c4014176a4713cc5db34b5bcdec8e81aa2b2"
   },
   "java_runtime": {
-    "invarith-maven-extension-0.12.0.jar": "1bb851567ff09f80fb3d00e363e571cd5e12e46f5ef63f4c80dcacd9f6302406",
-    "invarith-runtime-0.12.0.jar": "33cece68348d62a1bc344480559e2aea8598578f7f4be51695539df0e00ce698"
+    "invarith-maven-extension-0.13.0.jar": "1bb851567ff09f80fb3d00e363e571cd5e12e46f5ef63f4c80dcacd9f6302406",
+    "invarith-runtime-0.13.0.jar": "2af6bfc5b2c2a6e1daef69514ca0ce53eca9a9890605aeda200b420bdb719773"
   },
   "csharp_tools": {
-    "invarith-csharp-tools-0.12.0.tar.gz": "24fc536724b2b7d12982c51eb38919368ff1fa711aa56b539385fd334a1fb9a1"
+    "invarith-csharp-tools-0.13.0.tar.gz": "225fb4ff0bdc74b791f77595f9a81116122a2a63c567486740bc651a15e44d51"
   },
   "go_tools": {
-    "invarith-go-tools-0.12.0.tar.gz": "3a1b2e133fb4c108b70a42fa5972d20a1f4813bded5319ec4a83346ab803d671"
+    "invarith-go-tools-0.13.0.tar.gz": "f23432da03560d9cddbe2dd48bfa911f81792d48c12293c20aba704bd89070bc"
   },
   "markers": {
     "java": [
