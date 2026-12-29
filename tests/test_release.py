@@ -613,34 +613,63 @@ def test_a_release_up_to_0_13_0_needs_none(release: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "link",
+    ("link", "below"),
     [
-        "[claim states](../concepts/claims.md#claim-states)",
-        "[claim states](#claim-states)",
-        "[claim states]( <claims.md> )",
-        "![a figure](figure.png)",
-        "[claim states][states]\n\n[states]: ../concepts/claims.md",
-        '<a href="claims.md">claim states</a>',
-        "<img src='figure.png'>",
+        ("[claim states](../concepts/claims.md#claim-states)", 0),
+        ("[claim states](#claim-states)", 0),
+        ("[claim states]( <claims.md> )", 0),
+        ("[claim states](< claims.md>)", 0),
+        ("![a figure](figure.png)", 0),
+        ("[claim states][states]\n\n[states]: ../concepts/claims.md", 2),
+        ('[a][states]\n\n[states]: <claims.md> "Claim states"\n\nMore', 2),
+        ("[a][states]\n\n[states]: ../claims.md 'Claim\nstates'\n\nMore", 2),
+        ('[a][states]\n\n[states]: ../claims.md "The \\"claims\\" page"\n\nMore', 2),
+        ("[a][states]\n\n[states]: ../claims.md\u00a0\n\nMore", 2),
+        ("[a][states]\n\n[states]: >https://invarith.ai/docs\n\nMore", 2),
+        ("[a][states]\n\n[states]:\n  ../concepts/claims.md", 2),
+        ("[a][s\\]t]\n\n[s\\]t]: ../concepts/claims.md", 2),
+        ("[a][claim states]\n\n[claim\nstates]: ../concepts/claims.md", 2),
+        ("[claim states](\n  ../concepts/claims.md)", 0),
+        ('<a href="claims.md">claim states</a>', 0),
+        ('<a href=" claims.md">claim states</a>', 0),
+        ("<img src='figure.png'>", 0),
+        ('<img alt="Flow"src="flow.svg">', 0),
+        ('<img/src="figure.png">', 0),
     ],
     ids=[
         "a page",
         "a fragment",
         "in angle brackets",
+        "a space inside angle brackets",
         "an image",
         "a reference definition",
+        "a reference definition with a title",
+        "a reference definition whose title runs on",
+        "a reference definition whose title escapes a quote",
+        "a reference definition with a no-break space after it",
+        "a reference definition starting with >",
+        "a reference definition on the next line",
+        "a reference definition whose label escapes a bracket",
+        "a reference definition whose label runs on",
+        "on the next line",
         "an HTML link",
+        "an HTML link with a space inside its quotes",
         "an HTML image",
+        "an HTML attribute after a quote",
+        "an HTML attribute after a slash",
     ],
 )
-def test_a_changelog_section_with_a_relative_link(release: Path, link: str) -> None:
+def test_a_changelog_section_with_a_relative_link(
+    release: Path, link: str, below: int
+) -> None:
     """On the release's page, and in a pull request in a customer's repository
     that quotes the notes, a relative target resolves against that page, so the
-    notes refuse it, naming the file's line."""
+    notes refuse it, naming the file's line. `below` is the line within `link`
+    the target is reported on."""
     (release / "changelog.md").write_text(
         f"\n### What's new\n\n- See {link}.\n", encoding="utf-8"
     )
-    line = 4 + link[: link.find("]:")].count("\n") if "]:" in link else 4
+    line = 4 + below
     with pytest.raises(NotARelease, match=rf"^release/changelog\.md's line {line} "):
         notes(release)
 
@@ -656,6 +685,11 @@ def test_a_changelog_section_with_a_relative_link(release: Path, link: str) -> N
         "The code `[x](y)` names no link.",
         "```markdown\n[x](y)\n```",
         "~~~~\n<img src='y.png'>\n~~~~",
+        "[The pricing](https://invarith.ai/pricing?src=changelog&href=x).",
+        "<https://example.com/out?href=docs> and https://example.com/?src=a",
+        "[the docs](\n  https://invarith.ai/docs/)",
+        "[docs]:\n  https://invarith.ai/docs/",
+        "[Note]: the flag is removed in 1.4.0.",
     ],
     ids=[
         "absolute",
@@ -666,6 +700,11 @@ def test_a_changelog_section_with_a_relative_link(release: Path, link: str) -> N
         "a code span",
         "a backtick fence",
         "a tilde fence",
+        "src and href in an absolute URL's query",
+        "src and href in an autolink and a bare URL",
+        "absolute on the next line",
+        "an absolute reference definition on the next line",
+        "a paragraph that starts with a label and a colon",
     ],
 )
 def test_a_changelog_section_with_no_relative_link(release: Path, text: str) -> None:

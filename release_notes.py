@@ -50,15 +50,29 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 LAST_WITHOUT_CHANGELOG = (0, 13, 0)
 # A target with a scheme, such as `https:`: an absolute URL.
 _SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*:"
+# What may come between `(` or `]:` and a target: spaces, and one line break with
+# the next line's indent, as Markdown allows.
+_GAP = r"[ \t]*(?:\n[ \t]*)?"
 # Where a link's or an image's target starts, in Markdown or HTML, if it has no
 # scheme: a relative one, such as `../concepts/claims.md` or `#claim-states`. The
-# target starts after any spaces, and `<` or a quote, so a match can't stop short
-# of it. A footnote, `[^1]: ...`, is no link reference definition.
+# target starts after the gap, `<` or a quote, and any spaces, so a match can't stop
+# short of it. An HTML attribute follows a space, a quote or a `/`, inside a tag, so
+# `?src=` in a URL is none.
 _RELATIVE_TARGET = re.compile(
-    rf"\]\([ \t]*<?(?![ \t<]|{_SCHEME})"
-    rf"|^ {{0,3}}\[(?!\^)[^\]\n]+\]:[ \t]*<?(?![ \t<]|{_SCHEME})"
-    rf"|\b(?:href|src)[ \t]*=[ \t]*[\"']?(?![ \t\"']|{_SCHEME})",
+    rf"\]\({_GAP}<?[ \t]*(?![ \t\n<]|{_SCHEME})"
+    rf"|(?<![^\s\"'/])(?:href|src)[ \t]*=[ \t]*[\"']?[ \t]*(?![ \t\"']|{_SCHEME})",
     re.MULTILINE | re.IGNORECASE,
+)
+# A link reference definition's label: up to a `]` no backslash escapes, over a line
+# break but not a blank line. A footnote, `[^1]: ...`, is no definition.
+_LABEL = r"\[(?!\^)(?:[^\]\\\n]|\\.|\n(?![ \t]*\n))+\]"
+# A link reference definition: its label, then its destination, then the end of the
+# line or the start of a title, which may run on. A line whose text after the
+# destination is neither, such as `[Note]: the flag is removed.`, is a paragraph.
+_DEFINITION = re.compile(
+    rf"^ {{0,3}}{_LABEL}:{_GAP}(<[^>\n]*>|[^ \t\n<][^ \t\n]*)"
+    r"(?=[ \t]*$|[ \t]+[\"'(])",
+    re.MULTILINE,
 )
 # Code, whose text is never a link: a fenced block, to its closing fence or the end,
 # or a code span.
@@ -124,9 +138,14 @@ def changelog(directory: Path | None = None) -> str | None:
         return None
     # Code blanked out, keeping its newlines, so a line's number is the file's.
     shown = _CODE.sub(lambda code: re.sub(r"[^\n]", " ", code.group()), section)
-    if found := _RELATIVE_TARGET.search(shown):
+    relative = [found.start() for found in _RELATIVE_TARGET.finditer(shown)] + [
+        found.start()
+        for found in _DEFINITION.finditer(shown)
+        if not re.match(_SCHEME, _destination(found.group(1)))
+    ]
+    if relative:
         before = len(text) - len(text.lstrip("\n"))
-        line = before + section.count("\n", 0, found.start()) + 1
+        line = before + section.count("\n", 0, min(relative)) + 1
         raise NotARelease(
             f"release/changelog.md's line {line} links to a relative target, which "
             "would resolve against the release's page: the section of invarith's "
@@ -281,6 +300,14 @@ def untagged(
         return None
     wanted = f"refs/tags/v{at}"
     return None if wanted in _tags(wanted, remote, sleep) else at
+
+
+def _destination(written: str) -> str:
+    """A definition's destination as written, without the `<` and `>` that enclose
+    it, if they do, or the spaces inside them."""
+    if written.startswith("<") and written.endswith(">"):
+        return written[1:-1].strip(" \t")
+    return written
 
 
 def _parts(given: str) -> tuple[int, ...]:
