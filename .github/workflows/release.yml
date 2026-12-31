@@ -1,12 +1,17 @@
 name: Release
 
 # Tags a release once CI has passed on main, where release/invarith.json names a
-# version with no tag yet (README.md, Releases; invarith/backend's decision D56). The
-# tag is the invarith release's version, so invarith/action@vX.Y.Z runs invarith
-# X.Y.Z. It tags the commit that last changed release/invarith.json, the release's,
-# and only where CI passed on that commit, so a later push's changes, which the
-# release doesn't name, are never in it. A push to main without release/, or whose
-# version is tagged already, tags nothing.
+# version with no GitHub release yet (README.md, Releases; invarith/backend's decision
+# D56). The tag is the invarith release's version, so invarith/action@vX.Y.Z runs
+# invarith X.Y.Z. It tags the commit that last changed release/invarith.json, the
+# release's, and only where it's on main's history and CI passed on it, so a later
+# push's changes, which the release doesn't name, are never in it. A push to main without release/, or whose
+# version is released already, tags nothing.
+#
+# The tag is pushed with a deploy key, the only thing the ruleset "Release tag
+# creation" lets create a v* tag. The key is a secret of the environment `release`,
+# which only a run on main can use, so no other branch's workflow can make a release
+# tag, whoever pushes it (README.md, The release tags' key).
 #
 # Run by hand, from main, it tags the release that a commit on main names, where the
 # release's own commit can't pass CI, such as one a change merged alongside it broke.
@@ -38,10 +43,13 @@ concurrency:
   queue: max
 
 jobs:
-  release:
-    name: Release
+  # Finds the release to make, if there's one, and checks CI passed on its commit. It
+  # runs with no key, and a token that writes nothing.
+  find:
+    name: Finds the release
     # By hand from main; otherwise a push's CI run that passed, not a pull request's
-    # from a branch named main.
+    # from a branch named main. A push of a tag named main passes too, so
+    # release_notes.py checks that the commit is on main's history.
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.conclusion == 'success' &&
@@ -49,8 +57,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write # the tag and the GitHub release
+      contents: read # the commits, the tags and the releases
       actions: read # CI's runs on the release's commit
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+      version: ${{ steps.version.outputs.version }}
+      passed: ${{ steps.ci.outputs.passed }}
+      notes: ${{ steps.notes.outputs.notes }}
     steps:
       # main's newest commit, whose release_notes.py is this workflow's, with all its
       # history, which holds the commit CI checked.
@@ -82,15 +95,21 @@ jobs:
             echo "release=$RUNNER_TEMP/at/release" >> "$GITHUB_OUTPUT"
           fi
 
-      # release_notes.py untagged prints nothing where the commit names no release or
-      # its tag exists, saying which, and fails where the tags can't be listed.
+      # The version's GitHub release says it's done, rather than its tag, since the
+      # release is made after the tag: where a run stopped between the two, the next
+      # one makes the release that's missing. release_notes.py unreleased prints nothing
+      # where the commit names no release or it's released, saying which. The releases
+      # go to a file first, so the step stops where they can't be listed.
       - id: version
-        name: Finds the version release/ names, if it has no tag yet
+        name: Finds the version release/ names, if it isn't released yet
         if: steps.commit.outputs.commit != ''
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ steps.commit.outputs.release }}
         run: |
-          version="$(uv run --no-project --python 3.15 release_notes.py untagged --release "$RELEASE")"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | .tag_name' > "$RUNNER_TEMP/released"
+          version="$(uv run --no-project --python 3.15 release_notes.py unreleased --release "$RELEASE" < "$RUNNER_TEMP/released")"
           if [ -n "$version" ]; then
             echo "version=$version" >> "$GITHUB_OUTPUT"
           fi
@@ -118,16 +137,72 @@ jobs:
               ;;
           esac
 
-      - name: Tags the release
+      - id: notes
+        name: Writes the release's notes
         if: steps.ci.outputs.passed == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-          COMMIT: ${{ steps.commit.outputs.commit }}
           RELEASE: ${{ steps.commit.outputs.release }}
         run: |
-          latest="$(uv run --no-project --python 3.15 release_notes.py latest "$VERSION")"
-          uv run --no-project --python 3.15 release_notes.py notes --release "$RELEASE" > notes.md
-          cat notes.md
-          gh release create "v$VERSION" --target "$COMMIT" --title "v$VERSION" \
-            --notes-file notes.md --latest="$latest"
+          uv run --no-project --python 3.15 release_notes.py notes --release "$RELEASE" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+          end="end-$(openssl rand -hex 16)"
+          {
+            echo "notes<<$end"
+            cat "$RUNNER_TEMP/notes.md"
+            echo "$end"
+          } >> "$GITHUB_OUTPUT"
+
+  # Tags the release's commit, then makes its GitHub release. It's the one job that
+  # can read the key, so it runs nothing but GitHub's own checkout, git and gh: no
+  # other action, and nothing from the repository. Run again, it goes on where it
+  # stopped: git pushes nothing where the tag is at the commit already, and fails where
+  # it's at another.
+  release:
+    name: Release
+    needs: find
+    if: needs.find.outputs.passed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: write # the GitHub release
+    env:
+      COMMIT: ${{ needs.find.outputs.commit }}
+      VERSION: ${{ needs.find.outputs.version }}
+    steps:
+      # Without the key, checkout would leave git with the workflow's own token, which
+      # the ruleset refuses with a message that doesn't mention the key.
+      - name: Checks the environment holds the key
+        env:
+          HELD: ${{ secrets.RELEASE_TAG_KEY != '' }}
+        run: |
+          if [ "$HELD" != true ]; then
+            echo "::error title=Release::The environment release has no secret RELEASE_TAG_KEY, the deploy key that creates release tags. README.md, The release tags' key, says how to set it. Then re-run this job."
+            exit 1
+          fi
+      # With all its history, so git has the commit and every tag. The key
+      # stays in git's configuration for the push, and checkout removes it as the job
+      # ends.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.find.outputs.commit }}
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_TAG_KEY }}
+      - name: Tags the release
+        run: git push origin "$COMMIT:refs/tags/v$VERSION"
+      # It's marked Latest only where its version is the newest tagged, since CI's runs
+      # on two releases can finish out of order. That's worked out here, not in the job
+      # above, whose outputs a re-run of this job alone keeps from an earlier attempt.
+      - name: Makes its GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ needs.find.outputs.notes }}
+        run: |
+          printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
+          newest="$({ git tag --list; echo "v$VERSION"; } \
+            | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)"
+          if [ "$newest" = "v$VERSION" ]; then latest=true; else latest=false; fi
+          gh release create "v$VERSION" --verify-tag --title "v$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" --latest="$latest"

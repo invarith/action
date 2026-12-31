@@ -178,17 +178,18 @@ invarith's release workflow writes the files and attaches them to invarith's own
 
 2. Open a pull request, "Release invarith X.Y.Z", and merge it once CI passes. CI checks the files (`tests/test_release.py`).
 3. Once CI passes on that push to `main`, the release workflow (`.github/workflows/release.yml`) runs, from `main`'s newest commit, so its script, `release_notes.py`, is the workflow's.
-   - **The release's commit:** it finds the commit that last changed `release/invarith.json` at or before the commit CI checked, with `release_notes.py commit`, which fails in a shallow history, where it can't tell.
-   - **Its version:** it reads the version that commit's `release/` names, extracted with `git archive`, with `release_notes.py untagged --release`, which fails on a version that isn't `X.Y.Z`. `untagged` lists the tags with `git ls-remote`, matching the tag's whole name, tries again twice where the listing fails or takes over a minute, and then fails, rather than take a failure for a missing tag and release the version again.
-   - **The tag:** unless the repository has a `vX.Y.Z` tag, it checks that a CI run of a push passed on the release's commit, and tags that commit, not a later push's, which would hold changes the release doesn't name. Its GitHub release's notes start with `changelog.md`, where the release holds it, then a rule, then list invarith's packages with their SHA-256s, and the pinned packages (`release_notes.py notes --release`), and it's marked Latest only where its version is newer than every one tagged (`release_notes.py latest`).
+   - **The release's commit:** it finds the commit that last changed `release/invarith.json` at or before the commit CI checked, with `release_notes.py commit`. That fails for a commit that isn't on `main`'s history, since a push of a tag named `main` starts the workflow too, and in a shallow history, where it can't tell.
+   - **Its version:** it reads the version that commit's `release/` names, extracted with `git archive`, with `release_notes.py unreleased --release`, which fails on a version that isn't `X.Y.Z`, and prints nothing for one that has a GitHub release already. Where the releases can't be listed, the run fails.
+   - **The tag:** unless that version is released, it checks that a CI run of a push passed on the release's commit, and tags that commit, not a later push's, which would hold changes the release doesn't name. It pushes the tag with [the release tags' key](#the-release-tags-key), in a job of its own, the only one that can read the key.
+   - **The GitHub release,** made once the tag is there: its notes start with `changelog.md`, where the release holds it, then a rule, then list invarith's packages with their SHA-256s, and the pinned packages (`release_notes.py notes --release`), and it's marked Latest only where its version is the newest one tagged when it's made.
 
-   A push to `main` whose `release/` names a version that's tagged already tags nothing, so a change to the action alone ships with the next release.
+   A push to `main` whose `release/` names a version that's released already tags nothing, so a change to the action alone ships with the next release. Deleting a version's GitHub release while `release/` names it doesn't withdraw it: the next push to `main` makes it again. A release that's wrong is replaced with a new version, and its own notes can be edited to say so.
 
    The ruleset in `.github/rulesets/action-main.json` (Rules and updates, below) doesn't need a pull request's branch to be up to date with `main`, so the commit a squash merge lands may hold another change merged meanwhile. CI runs on it as on every push to `main`, each push with a run of its own that no later push cancels, and the release waits for it:
    - **While CI is still running on the release's commit,** a later push's release run leaves the release to that commit's own run, with a notice.
    - **Where CI failed on it, or never ran,** as for a commit whose message asks GitHub to skip CI, a later push's release run fails with an error saying so. Re-run CI on that commit where it failed for a reason outside it. Otherwise, once a later commit on `main` passes CI with the same `release/`, run the release workflow by hand, from `main`, in the Actions tab, with `commit` naming that commit; `release_notes.py on-main` checks that it's on `main`'s history and holds `release/invarith.json`, and the workflow checks CI passed on it as before, and tags it.
    - **Runs wait their turn:** the workflow runs one release at a time, and with `queue: max`, a run waits its turn rather than be cancelled by the next.
-   - **A run that fails,** as when the tags can't be listed, is re-run in the Actions tab. A re-run keeps the commit CI checked.
+   - **A run that fails,** as when the tags can't be listed, is re-run in the Actions tab. A re-run keeps the commit CI checked. One that stopped after pushing the tag makes the GitHub release that's missing, since a tag that's at the release's commit already is left as it is. So does the next push to `main`, unless the run was started by hand: that one is re-run, or started again with the same `commit`. Where the version's tag is at another commit and has no GitHub release, each run fails, as git refuses to move the tag: run the workflow by hand, with `commit` naming the commit that's tagged.
 
 ## Development
 
@@ -221,7 +222,7 @@ After that, with the ruleset's ID from `gh api repos/invarith/action/rulesets`:
 gh api -X PUT repos/invarith/action/rulesets/<id> --input .github/rulesets/action-main.json
 ```
 
-`.github/rulesets/action-tags.json` defines the ruleset "Release tags": no one can update or delete a tag matching `refs/tags/v*`, the release tags workflows pin the action to, and no one can bypass it. Creating a tag stays allowed, so the release workflow still tags each release. A release that's wrong is replaced with a new version, never by moving its tag. It's applied once, with:
+`.github/rulesets/action-tags.json` defines the ruleset "Release tags": no one can update or delete a tag matching `refs/tags/v*`, the release tags workflows pin the action to, and no one can bypass it. A release that's wrong is replaced with a new version, never by moving its tag. It's applied once, with:
 
 ```bash
 gh api -X POST repos/invarith/action/rulesets --input .github/rulesets/action-tags.json
@@ -233,7 +234,78 @@ After that, with the ID of "Release tags" from `gh api repos/invarith/action/rul
 gh api -X PUT repos/invarith/action/rulesets/<id> --input .github/rulesets/action-tags.json
 ```
 
+`.github/rulesets/action-tag-creation.json` defines the ruleset "Release tag creation": only a deploy key can create a tag matching `refs/tags/v*`, and the repository's one deploy key is [the release tags' key](#the-release-tags-key). It's a ruleset of its own because a bypass covers every rule of its ruleset, so in "Release tags" it would let the key move and delete tags too. It's applied once, with:
+
+```bash
+gh api -X POST repos/invarith/action/rulesets --input .github/rulesets/action-tag-creation.json
+```
+
+After that, with the ID of "Release tag creation" from `gh api repos/invarith/action/rulesets`:
+
+```bash
+gh api -X PUT repos/invarith/action/rulesets/<id> --input .github/rulesets/action-tag-creation.json
+```
+
+`.github/rulesets/action-release-branches.json` defines the ruleset "No branch named as a release": no one can create a branch whose name starts with `v` and a digit. A workflow's `uses:` takes a branch's name as it takes a tag's, so a branch named as a version that isn't released yet would run for whoever names that version. It's applied once, with:
+
+```bash
+gh api -X POST repos/invarith/action/rulesets --input .github/rulesets/action-release-branches.json
+```
+
+After that, with the ID of "No branch named as a release" from `gh api repos/invarith/action/rulesets`:
+
+```bash
+gh api -X PUT repos/invarith/action/rulesets/<id> --input .github/rulesets/action-release-branches.json
+```
+
 `tests/test_rulesets.py` checks what each ruleset protects.
+
+### The release tags' key
+
+Customers pin the action to a release tag, so only the release workflow can create one, on a commit CI passed. It pushes the tag with a deploy key, whose private half is the secret `RELEASE_TAG_KEY` of the environment `release`. Only a run on `main` can use that environment, so only a workflow that's been merged there reads the key. The workflow's own token, `GITHUB_TOKEN`, wouldn't do: every workflow run in the repository has the same identity, one on a branch included.
+
+- **Keep it the only deploy key with write access,** since the ruleset "Release tag creation" lets every one that has it create a `v*` tag.
+- **Setting it up, or replacing it,** takes an admin of the repository, with `gh` signed in, and deploy keys allowed in the organization's settings, under **Member privileges**. The environment comes first, limited to `main`:
+
+  ```bash
+  gh api -X PUT repos/invarith/action/environments/release --input - <<'JSON'
+  {"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+  JSON
+  ```
+
+  ```bash
+  gh api -X POST repos/invarith/action/environments/release/deployment-branch-policies -f name=main -f type=branch
+  ```
+
+  Then the key: made in a directory of its own, its public half added to the repository, its private half saved as the secret, and both files deleted. Nothing prints the private half:
+
+  ```bash
+  keys="$(mktemp -d)" && ssh-keygen -q -t ed25519 -N "" -C "invarith/action release tags" -f "$keys/key"
+  ```
+
+  ```bash
+  gh repo deploy-key add "$keys/key.pub" --repo invarith/action --title "Release tags" --allow-write
+  ```
+
+  ```bash
+  gh secret set RELEASE_TAG_KEY --env release --repo invarith/action < "$keys/key" && rm -r "$keys"
+  ```
+
+  If a step fails and you stop there, delete the files, with `rm -r "$keys"`, and the deploy key, if it was added, as below.
+
+- **After replacing it,** delete the old one: `gh repo deploy-key list --repo invarith/action` gives each key's ID, and `gh repo deploy-key delete <id> --repo invarith/action` deletes it.
+- **Merging to `main` is what lets a workflow read it,** so once more than one person can merge there, a pull request needs an approval from someone else.
+- **If a release can't wait for a key that works,** an admin makes it by hand, once CI has passed on the release's commit. They set the ruleset "Release tag creation" to **Disabled**, and, in a clone of `main` at its newest commit, push the tag and make the GitHub release, which the workflow then takes as done:
+
+  ```bash
+  commit="$(uv run release_notes.py commit)" && version="$(uv run release_notes.py version)" && git push origin "${commit}:refs/tags/v${version}"
+  ```
+
+  ```bash
+  notes="$(uv run release_notes.py notes)" && gh release create "v${version}" --verify-tag --title "v${version}" --notes "${notes}"
+  ```
+
+  Then they enable the ruleset again.
 
 GitHub's private vulnerability reporting is on, so a security researcher can report a vulnerability privately, as `SECURITY.md` says. It's a repository setting, turned on once, with:
 
