@@ -277,15 +277,15 @@ Customers pin the action to a release tag, so only the release workflow can crea
   gh api -X POST repos/invarith/action/environments/release/deployment-branch-policies -f name=main -f type=branch
   ```
 
-  Then the key: made in a directory of its own, its public half added to the repository, its private half saved as the secret, and both files deleted. Nothing prints the private half:
+  Then the key, made in a directory of its own. This prints its public half, and nothing prints the private one:
 
   ```bash
-  keys="$(mktemp -d)" && ssh-keygen -q -t ed25519 -N "" -C "invarith/action release tags" -f "$keys/key"
+  keys="$(mktemp -d)" && ssh-keygen -q -t ed25519 -N "" -C "invarith/action release tags" -f "$keys/key" && cat "$keys/key.pub"
   ```
 
-  ```bash
-  gh repo deploy-key add "$keys/key.pub" --repo invarith/action --title "Release tags" --allow-write
-  ```
+  Add the public half in the browser, on the repository's [new deploy key page](https://github.com/invarith/action/settings/keys/new), titled "Release tags", with **Allow write access** ticked. Don't add it with `gh`: GitHub [deletes a deploy key](https://docs.github.com/en/rest/deploy-keys/deploy-keys) once the token that added it is revoked, as `gh`'s is after a year unused, or when its access to your account is removed.
+
+  Then save the private half as the secret, and delete both files:
 
   ```bash
   gh secret set RELEASE_TAG_KEY --env release --repo invarith/action < "$keys/key" && rm -r "$keys"
