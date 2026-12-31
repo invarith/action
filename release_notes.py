@@ -9,22 +9,22 @@ the workflow agree, once CI has passed on a push, or when run by hand:
   none did. It fails in a shallow history, where it can't tell;
 - `release_notes.py on-main <commit>` prints the commit given, in full, if it's on
   `main`'s history and holds `release/invarith.json`, for a release tagged by hand;
-- `release_notes.py untagged --release <directory>` prints the version the
+- `release_notes.py unreleased --release <directory>` reads, on standard input, the
+  tags of the repository's GitHub releases, one a line, and prints the version the
   `release/` there names, from the release's commit, but nothing if it names none,
-  or if the repository has its tag, `vX.Y.Z`. It fails if the version isn't
-  `X.Y.Z`, or if the tags can't be listed, after each of `WAITS`, so the workflow
-  stops rather than tag a version again;
+  or if `vX.Y.Z` is among them. It fails if the version isn't `X.Y.Z`;
 - `release_notes.py ci-state` reads, on standard input, GitHub's list of CI's runs of
   a push on the release's commit, and prints `passed`, `running` or `failed`;
 - `release_notes.py latest <version>` prints `true` if the version is newer than
-  every version tagged, so its release is marked Latest, and `false` otherwise;
+  every version tagged, so its release is marked Latest, and `false` otherwise. It
+  fails if the tags can't be listed, after each of `WAITS`;
 - `release_notes.py notes --release <directory>` prints the release's notes:
   first, where the release holds `changelog.md`, its section of invarith's customer
   changelog, what it changes for a customer, then a rule; then invarith's packages
   with their SHA-256s, and the third-party packages pinned for the CLI and the
   runtimes, the TypeScript runtime's from its npm lockfile, if the release holds it.
 
-`version`, `untagged` and `notes` read this checkout's `release/` without
+`version`, `unreleased` and `notes` read this checkout's `release/` without
 `--release`, and `version` prints the version alone, for a person checking it.
 """
 
@@ -33,15 +33,15 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import cast
 
 ROOT = Path(__file__).resolve().parent
 RELEASE = ROOT / "release"
-# The repository whose tags `untagged` lists: this checkout's remote.
+# The repository whose tags `latest` lists: this checkout's remote.
 REMOTE = "origin"
-# How long `untagged` waits for the tags each time, in seconds, and between tries.
+# How long `latest` waits for the tags each time, in seconds, and between tries.
 LISTING_TIMEOUT = 60
 WAITS: tuple[float, ...] = (5, 15)
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -286,20 +286,12 @@ def _tags(pattern: str, remote: str | None, sleep: Callable[[float], None]) -> s
     raise TagsUnknown(f"The tags couldn't be listed: {failure}.")
 
 
-def untagged(
-    directory: Path | None = None,
-    remote: str | None = None,
-    sleep: Callable[[float], None] = time.sleep,
-) -> str | None:
-    """The version `release/invarith.json` names, if `remote` has no tag `vX.Y.Z` for
-    it; None without `release/`, or with the tag. A pattern matches the end of a
-    ref's name, so only the whole name counts: refs/tags/x/refs/tags/v0.6.0 isn't
-    v0.6.0."""
+def unreleased(released: Iterable[str], directory: Path | None = None) -> str | None:
+    """The version `release/invarith.json` names, if `released`, the tags of the
+    repository's GitHub releases, doesn't hold its `vX.Y.Z`; None without
+    `release/`, or with it."""
     at = version(directory)
-    if at is None:
-        return None
-    wanted = f"refs/tags/v{at}"
-    return None if wanted in _tags(wanted, remote, sleep) else at
+    return None if at is None or f"v{at}" in set(released) else at
 
 
 def _destination(written: str) -> str:
@@ -403,7 +395,7 @@ def on_main(commit: str, repository: Path | None = None) -> str:
 
 USAGE = (
     "Usage: release_notes.py commit [<commit>] | on-main <commit> | ci-state | "
-    "latest <version> | version|untagged|notes [--release <directory>]"
+    "latest <version> | version|unreleased|notes [--release <directory>]"
 )
 
 
@@ -422,14 +414,14 @@ def main(argv: list[str]) -> int:
                 print("true" if latest(at) else "false")
             case ["version"] | ["version", "--release", _]:
                 print(version(_directory(argv)) or "")
-            case ["untagged"] | ["untagged", "--release", _]:
+            case ["unreleased"] | ["unreleased", "--release", _]:
                 directory = _directory(argv)
                 at = version(directory)
-                found = untagged(directory)
+                found = unreleased(sys.stdin.read().split(), directory)
                 if at is None:
                     print("This commit names no release.", file=sys.stderr)
                 elif found is None:
-                    print(f"v{at} is tagged already.", file=sys.stderr)
+                    print(f"v{at} is released already.", file=sys.stderr)
                 print(found or "")
             case ["notes"] | ["notes", "--release", _]:
                 print(notes(_directory(argv)), end="")

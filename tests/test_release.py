@@ -23,7 +23,7 @@ from release_notes import (
     notes,
     on_main,
     release_commit,
-    untagged,
+    unreleased,
     version,
 )
 
@@ -451,36 +451,29 @@ def test_the_newest_version_is_latest(tmp_path: Path) -> None:
     assert latest("0.7.0", remote, sleep=no_wait) is True
 
 
-def test_an_untagged_version(release: Path, tmp_path: Path) -> None:
-    """The release workflow tags a version the repository has no tag for."""
-    assert untagged(release, tagged_repository(tmp_path, "v0.5.0")) == "0.6.0"
+def test_an_unreleased_version(release: Path) -> None:
+    """The release workflow releases a version with no GitHub release. A release
+    whose tag only holds the version's, such as a prerelease's, isn't its."""
+    assert unreleased(["v0.5.0", "v0.6.0-rc1", "0.6.0"], release) == "0.6.0"
+    assert unreleased([], release) == "0.6.0"
 
 
-def test_a_tagged_version(release: Path, tmp_path: Path) -> None:
-    assert untagged(release, tagged_repository(tmp_path, "v0.6.0")) is None
+def test_a_released_version(release: Path) -> None:
+    assert unreleased(["v0.7.0", "v0.6.0"], release) is None
 
 
-def test_no_release_is_untagged_by_nothing(tmp_path: Path) -> None:
-    assert untagged(tmp_path / "release", str(tmp_path / "nowhere")) is None
+def test_no_release_is_unreleased_by_nothing(tmp_path: Path) -> None:
+    assert unreleased([], tmp_path / "release") is None
 
 
-def test_tags_that_can_t_be_listed(release: Path, tmp_path: Path) -> None:
+def test_tags_that_can_t_be_listed(tmp_path: Path) -> None:
     """A remote that doesn't answer, as on a network error, isn't taken for one with
-    no tag, which would release the version again. It's tried after each wait, and
-    the error gives what git said."""
+    no tag, which would mark any version Latest. It's tried after each wait, and the
+    error gives what git said."""
     waited: list[float] = []
     with pytest.raises(TagsUnknown, match=r"git ls-remote exited 128: fatal: .+"):
-        untagged(release, str(tmp_path / "nowhere"), sleep=waited.append)
+        latest("0.6.0", str(tmp_path / "nowhere"), sleep=waited.append)
     assert waited == list(release_notes.WAITS)
-
-
-def test_a_tag_whose_name_only_ends_like_the_version_s(
-    release: Path, tmp_path: Path
-) -> None:
-    """git ls-remote's pattern matches the end of a ref's name, so a tag named
-    x/refs/tags/v0.6.0 isn't taken for v0.6.0."""
-    remote = tagged_repository(tmp_path, "x/refs/tags/v0.6.0")
-    assert untagged(release, remote, sleep=no_wait) == "0.6.0"
 
 
 def listings(*outcomes: object) -> Callable[..., object]:
@@ -498,32 +491,28 @@ def listings(*outcomes: object) -> Callable[..., object]:
 
 
 def test_a_listing_that_fails_once_is_tried_again(
-    release: Path, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     failed = subprocess.CompletedProcess([], 128, "", "fatal: unable to access\n")
-    tagged = subprocess.CompletedProcess([], 0, "abc\trefs/tags/v0.6.0\n", "")
+    tagged = subprocess.CompletedProcess([], 0, "abc\trefs/tags/v0.7.0\n", "")
     monkeypatch.setattr(release_notes.subprocess, "run", listings(failed, tagged))
     waited: list[float] = []
-    assert untagged(release, "origin", sleep=waited.append) is None
+    assert latest("0.6.0", "origin", sleep=waited.append) is False
     assert waited == [release_notes.WAITS[0]]
 
 
-def test_a_listing_that_never_answers(
-    release: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_listing_that_never_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     stalled = [subprocess.TimeoutExpired("git", 60)] * (len(release_notes.WAITS) + 1)
     monkeypatch.setattr(release_notes.subprocess, "run", listings(*stalled))
     with pytest.raises(TagsUnknown, match="didn't answer in 60 seconds"):
-        untagged(release, "origin", sleep=no_wait)
+        latest("0.6.0", "origin", sleep=no_wait)
 
 
-def test_a_git_that_can_t_be_started(
-    release: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_git_that_can_t_be_started(monkeypatch: pytest.MonkeyPatch) -> None:
     missing = FileNotFoundError(2, "No such file or directory", "git")
     monkeypatch.setattr(release_notes.subprocess, "run", listings(missing))
     with pytest.raises(TagsUnknown, match="No such file or directory"):
-        untagged(release, "origin", sleep=no_wait)
+        latest("0.6.0", "origin", sleep=no_wait)
 
 
 @pytest.mark.parametrize("given", ["v0.6.0", "0.6", "0.6.0-rc1", 6])
@@ -771,18 +760,17 @@ def test_the_command(
     assert capsys.readouterr().out.startswith("invarith/action v0.6.0")
     monkeypatch.setattr(release_notes, "WAITS", ())
     monkeypatch.setattr(release_notes, "REMOTE", str(tmp_path / "nowhere"))
-    assert release_notes.main(["untagged"]) == 1
+    assert release_notes.main(["latest", "0.6.0"]) == 1
     assert "git ls-remote exited 128" in capsys.readouterr().err
-    monkeypatch.setattr(release_notes, "REMOTE", tagged_repository(tmp_path, "v0.6.0"))
-    assert release_notes.main(["untagged"]) == 0
-    assert capsys.readouterr() == ("\n", "v0.6.0 is tagged already.\n")
-    monkeypatch.setattr(
-        release_notes, "REMOTE", tagged_repository(tmp_path / "untagged")
-    )
-    assert release_notes.main(["untagged"]) == 0
+    monkeypatch.setattr("sys.stdin", io.StringIO("v0.6.0\nv0.5.0\n"))
+    assert release_notes.main(["unreleased"]) == 0
+    assert capsys.readouterr() == ("\n", "v0.6.0 is released already.\n")
+    monkeypatch.setattr("sys.stdin", io.StringIO("v0.5.0\n"))
+    assert release_notes.main(["unreleased"]) == 0
     assert capsys.readouterr() == ("0.6.0\n", "")
     monkeypatch.setattr(release_notes, "RELEASE", tmp_path / "no-release")
-    assert release_notes.main(["untagged"]) == 0
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert release_notes.main(["unreleased"]) == 0
     assert capsys.readouterr() == ("\n", "This commit names no release.\n")
     assert release_notes.main(["publish"]) == 2
 
@@ -798,7 +786,8 @@ def test_the_commands_the_workflow_runs(
     monkeypatch.setattr(release_notes, "RELEASE", tmp_path / "no-release")
     monkeypatch.setattr(release_notes, "WAITS", ())
     monkeypatch.setattr(release_notes, "REMOTE", tagged_repository(tmp_path, "v0.5.0"))
-    for command in ("version", "untagged"):
+    monkeypatch.setattr("sys.stdin", io.StringIO("v0.5.0\n"))
+    for command in ("version", "unreleased"):
         assert release_notes.main([command, "--release", str(release)]) == 0
         assert capsys.readouterr().out == "0.6.0\n"
     assert release_notes.main(["notes", "--release", str(release)]) == 0

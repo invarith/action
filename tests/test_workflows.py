@@ -1,15 +1,36 @@
 """The workflows run what customers' jobs run."""
 
+import os
 import re
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
+# git with none of the machine's settings, and an identity to commit as.
+ISOLATED = {
+    **os.environ,
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+}
 
 
 def workflows() -> list[Path]:
     """Every workflow GitHub runs: a .yml or .yaml file in .github/workflows."""
     return sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+
+
+def jobs(text: str) -> dict[str, str]:
+    """Each of a workflow's jobs, by its ID, as written, to the next job's ID."""
+    after = text[text.index("\njobs:\n") + len("\njobs:\n") :]
+    parts = re.split(r"^  ([\w-]+):\n", after, flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
 
 
 def setup_uv_versions(text: str) -> list[str | None]:
@@ -102,7 +123,7 @@ def test_the_release_reads_the_release_s_commit_with_main_s_script() -> None:
     assert "ref:" not in checkout[1]
     assert 'release_notes.py commit "$CHECKED"' in release
     assert 'git archive "$commit" release | tar -x -C "$RUNNER_TEMP/at"' in release
-    assert 'release_notes.py untagged --release "$RELEASE"' in release
+    assert 'release_notes.py unreleased --release "$RELEASE"' in release
     assert 'release_notes.py notes --release "$RELEASE"' in release
     assert "git checkout" not in release
 
@@ -117,15 +138,136 @@ def test_the_release_tags_the_commit_that_names_it_once_ci_passed_on_it() -> Non
         in release
     )
     assert "release_notes.py ci-state" in release
-    assert "if: steps.ci.outputs.passed == 'true'" in release
-    assert '--target "$COMMIT"' in release
-    assert '--latest="$latest"' in release
+    assert "if: needs.find.outputs.passed == 'true'" in jobs(release)["release"]
+    assert "passed: ${{ steps.ci.outputs.passed }}" in jobs(release)["find"]
+    assert "COMMIT: ${{ needs.find.outputs.commit }}" in jobs(release)["release"]
     assert "GITHUB_SHA" not in release
+
+
+def test_only_the_release_job_can_read_the_key() -> None:
+    """The deploy key that creates release tags is a secret of the environment
+    `release`, which only main's runs can use. One job of one workflow names it, and
+    runs nothing but GitHub's own checkout and its own steps, so no other action or
+    script runs where the key is. The job that runs the repository's script has a
+    token that writes nothing."""
+    named = {
+        (path.name, name)
+        for path in workflows()
+        for name, job in jobs(path.read_text()).items()
+        if "secrets." in job or re.search(r"^    environment:", job, re.M)
+    }
+    assert named == {("release.yml", "release")}
+    found = jobs((WORKFLOWS / "release.yml").read_text())
+    assert set(found) == {"find", "release"}
+    release = found["release"]
+    assert "    environment:\n      name: release\n" in release
+    assert "ssh-key: ${{ secrets.RELEASE_TAG_KEY }}" in release
+    assert re.findall(r"uses: (\S+)@", release) == ["actions/checkout"]
+    assert ".py" not in release
+    assert "uv " not in release
+    permissions = re.search(
+        r"^    permissions:\n((?:      .*\n)+)", found["find"], re.M
+    )
+    assert permissions is not None
+    assert "write" not in permissions[1]
+
+
+def git(at: Path, *arguments: str) -> str:
+    return subprocess.run(
+        ["git", *arguments], cwd=at, env=ISOLATED, check=True, capture_output=True
+    ).stdout.decode()
+
+
+@pytest.fixture
+def checkout(tmp_path: Path) -> Path:
+    """A clone with two commits, of a bare repository, its origin."""
+    git(tmp_path, "init", "--quiet", "--bare", "origin")
+    git(tmp_path, "clone", "--quiet", "origin", "checkout")
+    at = tmp_path / "checkout"
+    for message in ("release", "later"):
+        git(at, "commit", "--quiet", "--allow-empty", "-m", message)
+    git(at, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+    return at
+
+
+def run_step(name: str, at: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """Runs a step of the release job as GitHub does, with bash -e."""
+    release = jobs((WORKFLOWS / "release.yml").read_text())["release"]
+    step = release[release.index(f"      - name: {name}\n") :]
+    written = re.search(
+        r"^        run: (?:\|\n((?:          .*\n)+)|(.+)\n)", step, re.M
+    )
+    assert written is not None
+    return subprocess.run(
+        ["bash", "-e", "-c", written[1] or written[2]],
+        cwd=at,
+        env={**ISOLATED, **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_release_run_again_goes_on_where_it_stopped(checkout: Path) -> None:
+    """The tag is pushed before the GitHub release is made, so a run may stop between
+    the two. Run again, the push finds the tag at the commit and changes nothing,
+    and the release is made. A tag at another commit stops it."""
+    commit = git(checkout, "rev-parse", "HEAD~1").strip()
+    listed = ""
+    for _ in range(2):
+        pushed = run_step("Tags the release", checkout, COMMIT=commit, VERSION="0.6.0")
+        assert pushed.returncode == 0, pushed.stderr
+        listed = git(checkout, "ls-remote", "origin", "refs/tags/*")
+        assert listed == f"{commit}\trefs/tags/v0.6.0\n"
+    later = git(checkout, "rev-parse", "HEAD").strip()
+    refused = run_step("Tags the release", checkout, COMMIT=later, VERSION="0.6.0")
+    assert refused.returncode != 0
+    assert "already exists" in refused.stderr
+    assert git(checkout, "ls-remote", "origin", "refs/tags/*") == listed
+
+
+def test_the_github_release_has_the_notes_and_needs_the_tag(
+    checkout: Path, tmp_path: Path
+) -> None:
+    """The notes come through as they were written, whatever a shell would make of
+    them, and gh makes the release only where its tag is there."""
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    gh = commands / "gh"
+    gh.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/given"\n', encoding="utf-8"
+    )
+    gh.chmod(0o755)
+    notes = "invarith/action v0.6.0\n\n| `a` | $HOME `id` \\n %s |"
+    made = run_step(
+        "Makes its GitHub release",
+        checkout,
+        PATH=f"{commands}{os.pathsep}{os.environ['PATH']}",
+        RUNNER_TEMP=str(tmp_path),
+        VERSION="0.6.0",
+        LATEST="false",
+        NOTES=notes,
+    )
+    assert made.returncode == 0, made.stderr
+    given = (tmp_path / "given").read_text().splitlines()
+    assert given[:4] == ["release", "create", "v0.6.0", "--verify-tag"]
+    assert "--latest=false" in given
+    assert (tmp_path / "notes.md").read_text() == notes + "\n"
+
+
+def test_the_release_stops_without_its_key(checkout: Path) -> None:
+    """Without the key, git would push with the workflow's own token, which the
+    ruleset refuses in words that don't mention the key."""
+    name = "Checks the environment holds the key"
+    assert run_step(name, checkout, HELD="true").returncode == 0
+    missing = run_step(name, checkout, HELD="false")
+    assert missing.returncode == 1
+    assert "RELEASE_TAG_KEY" in missing.stdout
 
 
 def test_no_release_run_is_cancelled_while_it_waits() -> None:
     """With queue: max, a run waits its turn rather than be cancelled by the next,
-    so no release goes untagged for another's run."""
+    so no release is left out for another's run."""
     release = (WORKFLOWS / "release.yml").read_text()
     assert re.search(
         r"^concurrency:\n  group: release\n  cancel-in-progress: false\n  queue: max\n",
