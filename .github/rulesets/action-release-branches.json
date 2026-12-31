@@ -1,0 +1,13 @@
+{
+  "name": "No branch named as a release",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/heads/v[0-9]*"],
+      "exclude": []
+    }
+  },
+  "rules": [{ "type": "creation" }]
+}

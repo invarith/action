@@ -6,7 +6,8 @@ the workflow agree, once CI has passed on a push, or when run by hand:
 - `release_notes.py commit <commit>` prints the commit that last changed
   `release/invarith.json`, at or before the one given: the release's commit, which
   the workflow tags, rather than a later one holding other changes; or nothing if
-  none did. It fails in a shallow history, where it can't tell;
+  none did. It fails for a commit that isn't on `main`'s history, and in a shallow
+  history, where it can't tell;
 - `release_notes.py on-main <commit>` prints the commit given, in full, if it's on
   `main`'s history and holds `release/invarith.json`, for a release tagged by hand;
 - `release_notes.py unreleased --release <directory>` reads, on standard input, the
@@ -15,9 +16,6 @@ the workflow agree, once CI has passed on a push, or when run by hand:
   or if `vX.Y.Z` is among them. It fails if the version isn't `X.Y.Z`;
 - `release_notes.py ci-state` reads, on standard input, GitHub's list of CI's runs of
   a push on the release's commit, and prints `passed`, `running` or `failed`;
-- `release_notes.py latest <version>` prints `true` if the version is newer than
-  every version tagged, so its release is marked Latest, and `false` otherwise. It
-  fails if the tags can't be listed, after each of `WAITS`;
 - `release_notes.py notes --release <directory>` prints the release's notes:
   first, where the release holds `changelog.md`, its section of invarith's customer
   changelog, what it changes for a customer, then a rule; then invarith's packages
@@ -32,18 +30,12 @@ import json
 import re
 import subprocess
 import sys
-import time
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from pathlib import Path
 from typing import cast
 
 ROOT = Path(__file__).resolve().parent
 RELEASE = ROOT / "release"
-# The repository whose tags `latest` lists: this checkout's remote.
-REMOTE = "origin"
-# How long `latest` waits for the tags each time, in seconds, and between tries.
-LISTING_TIMEOUT = 60
-WAITS: tuple[float, ...] = (5, 15)
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
 # The last invarith release that attaches no `changelog.md`: each one after it does.
@@ -90,13 +82,9 @@ class NotARelease(Exception):
     """`release/` doesn't name a release. The message says why."""
 
 
-class TagsUnknown(Exception):
-    """The repository's tags couldn't be listed. The message says why."""
-
-
 class HistoryUnknown(Exception):
-    """The checkout's history can't say which commit is the release's. The message
-    says why."""
+    """The checkout's history can't say which commit is the release's, or doesn't hold
+    the commit given. The message says why."""
 
 
 def version(directory: Path | None = None) -> str | None:
@@ -253,39 +241,6 @@ def _locked(lock: Path) -> list[tuple[str, str, str]]:
     return sorted(found)
 
 
-def _tags(pattern: str, remote: str | None, sleep: Callable[[float], None]) -> set[str]:
-    """The names of the remote's refs `git ls-remote --tags` lists for `pattern`,
-    tried again after each of `WAITS` where it fails. Where every try fails, as when
-    the remote doesn't answer, it raises `TagsUnknown`, rather than take that for no
-    tags."""
-    failure = ""
-    for wait in (*WAITS, None):
-        try:
-            listed = subprocess.run(
-                ["git", "ls-remote", "--tags", remote or REMOTE, pattern],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=LISTING_TIMEOUT,
-            )
-        except subprocess.TimeoutExpired:
-            failure = f"git ls-remote didn't answer in {LISTING_TIMEOUT} seconds"
-        except OSError as error:
-            raise TagsUnknown(f"The tags couldn't be listed: {error}.") from None
-        else:
-            if listed.returncode == 0:
-                return {line.split("\t", 1)[-1] for line in listed.stdout.splitlines()}
-            # git's first line says what failed, such as "fatal: unable to access".
-            said = listed.stderr.strip().splitlines()
-            failure = f"git ls-remote exited {listed.returncode}" + (
-                f": {said[0].rstrip('.')}" if said else ""
-            )
-        if wait is not None:
-            sleep(wait)
-    raise TagsUnknown(f"The tags couldn't be listed: {failure}.")
-
-
 def unreleased(released: Iterable[str], directory: Path | None = None) -> str | None:
     """The version `release/invarith.json` names, if `released`, the tags of the
     repository's GitHub releases, doesn't hold its `vX.Y.Z`; None without
@@ -304,20 +259,6 @@ def _destination(written: str) -> str:
 
 def _parts(given: str) -> tuple[int, ...]:
     return tuple(int(part) for part in given.split("."))
-
-
-def latest(
-    at: str, remote: str | None = None, sleep: Callable[[float], None] = time.sleep
-) -> bool:
-    """Whether `at` is newer than every version `remote` has a tag `vX.Y.Z` for, so
-    its release is the one GitHub shows as Latest, though releases can be created
-    out of order, as CI's runs on two releases finish."""
-    tagged = [
-        name.removeprefix("refs/tags/v")
-        for name in _tags("refs/tags/v*", remote, sleep)
-        if re.fullmatch(r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+", name)
-    ]
-    return all(_parts(at) > _parts(other) for other in tagged if other != at)
 
 
 def ci_state(runs: object) -> str:
@@ -362,18 +303,32 @@ def _git(repository: Path | None, *arguments: str) -> str:
     return done.stdout.strip()
 
 
+def _on_history(commit: str, repository: Path | None) -> str:
+    """`commit` in full, if it's in the history of the commit checked out, `main`'s;
+    `HistoryUnknown` otherwise."""
+    full = _git(repository, "rev-parse", "--verify", f"{commit}^{{commit}}")
+    try:
+        _git(repository, "merge-base", "--is-ancestor", full, "HEAD")
+    except HistoryUnknown:
+        raise HistoryUnknown(f"{full} isn't on main's history.") from None
+    return full
+
+
 def release_commit(at: str = "HEAD", repository: Path | None = None) -> str | None:
     """The commit that last changed `release/invarith.json`, at or before `at`, in
     the repository at `repository`, this checkout's by default; None if none did.
     In a shallow history, `git log` would give the oldest commit it has, so it
-    raises `HistoryUnknown` instead."""
+    raises `HistoryUnknown` instead. It does for a commit that isn't on `main`'s
+    history too: a push of a tag named `main` starts the release workflow as a push
+    to the branch does, whatever commit the tag names."""
     if _git(repository, "rev-parse", "--is-shallow-repository") == "true":
         raise HistoryUnknown(
             "The checkout's history is shallow, so the release's commit can't be "
             "found: check out with fetch-depth 0."
         )
+    full = _on_history(at, repository)
     found = _git(
-        repository, "log", "-1", "--format=%H", at, "--", "release/invarith.json"
+        repository, "log", "-1", "--format=%H", full, "--", "release/invarith.json"
     )
     return found or None
 
@@ -381,11 +336,7 @@ def release_commit(at: str = "HEAD", repository: Path | None = None) -> str | No
 def on_main(commit: str, repository: Path | None = None) -> str:
     """`commit` in full, if it's in the history of the commit checked out, `main`'s,
     and holds `release/invarith.json`; `HistoryUnknown` or `NotARelease` otherwise."""
-    full = _git(repository, "rev-parse", "--verify", f"{commit}^{{commit}}")
-    try:
-        _git(repository, "merge-base", "--is-ancestor", full, "HEAD")
-    except HistoryUnknown:
-        raise HistoryUnknown(f"{full} isn't on main's history.") from None
+    full = _on_history(commit, repository)
     try:
         _git(repository, "cat-file", "-e", f"{full}:release/invarith.json")
     except HistoryUnknown:
@@ -395,7 +346,7 @@ def on_main(commit: str, repository: Path | None = None) -> str:
 
 USAGE = (
     "Usage: release_notes.py commit [<commit>] | on-main <commit> | ci-state | "
-    "latest <version> | version|unreleased|notes [--release <directory>]"
+    "version|unreleased|notes [--release <directory>]"
 )
 
 
@@ -410,8 +361,6 @@ def main(argv: list[str]) -> int:
                 print(on_main(commit))
             case ["ci-state"]:
                 print(ci_state(json.loads(sys.stdin.read())))
-            case ["latest", at] if VERSION.fullmatch(at):
-                print("true" if latest(at) else "false")
             case ["version"] | ["version", "--release", _]:
                 print(version(_directory(argv)) or "")
             case ["unreleased"] | ["unreleased", "--release", _]:
@@ -428,7 +377,7 @@ def main(argv: list[str]) -> int:
             case _:
                 print(USAGE, file=sys.stderr)
                 return 2
-    except (NotARelease, TagsUnknown, HistoryUnknown) as error:
+    except (NotARelease, HistoryUnknown) as error:
         print(error, file=sys.stderr)
         return 1
     return 0

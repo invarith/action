@@ -3,9 +3,12 @@
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+from release_notes import notes
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -131,7 +134,7 @@ def test_the_release_reads_the_release_s_commit_with_main_s_script() -> None:
 def test_the_release_tags_the_commit_that_names_it_once_ci_passed_on_it() -> None:
     """It tags the commit that last changed release/invarith.json, not a later
     push's, only where a CI run of a push passed on that commit, waits where one is
-    still running, and marks it Latest only where it's the newest version."""
+    still running."""
     release = (WORKFLOWS / "release.yml").read_text()
     assert (
         "actions/workflows/ci.yml/runs?head_sha=$COMMIT&event=push&per_page=100"
@@ -172,6 +175,34 @@ def test_only_the_release_job_can_read_the_key() -> None:
     assert "write" not in permissions[1]
 
 
+def test_the_release_job_is_given_what_the_first_one_found() -> None:
+    """Each value the release job tags and publishes is the output it's named after,
+    and each output comes from the step that finds it. Without one, the job would
+    tag `v`, or publish a release with no notes."""
+    found = jobs((WORKFLOWS / "release.yml").read_text())
+    outputs = re.search(r"^    outputs:\n((?:      .*\n)+)", found["find"], re.M)
+    assert outputs is not None
+    assert outputs[1].splitlines() == [
+        "      commit: ${{ steps.commit.outputs.commit }}",
+        "      version: ${{ steps.version.outputs.version }}",
+        "      passed: ${{ steps.ci.outputs.passed }}",
+        "      notes: ${{ steps.notes.outputs.notes }}",
+    ]
+    given = re.findall(
+        r"^ +([\w-]+): \$\{\{ (needs\..*|secrets\..*) \}\}$", found["release"], re.M
+    )
+    assert given == [
+        ("COMMIT", "needs.find.outputs.commit"),
+        ("VERSION", "needs.find.outputs.version"),
+        ("HELD", "secrets.RELEASE_TAG_KEY != ''"),
+        ("ref", "needs.find.outputs.commit"),
+        ("ssh-key", "secrets.RELEASE_TAG_KEY"),
+        ("NOTES", "needs.find.outputs.notes"),
+    ]
+    # No deployment is recorded, which would say the action was deployed.
+    assert "      name: release\n      deployment: false\n" in found["release"]
+
+
 def git(at: Path, *arguments: str) -> str:
     return subprocess.run(
         ["git", *arguments], cwd=at, env=ISOLATED, check=True, capture_output=True
@@ -191,9 +222,11 @@ def checkout(tmp_path: Path) -> Path:
 
 
 def run_step(name: str, at: Path, **env: str) -> subprocess.CompletedProcess[str]:
-    """Runs a step of the release job as GitHub does, with bash -e."""
-    release = jobs((WORKFLOWS / "release.yml").read_text())["release"]
-    step = release[release.index(f"      - name: {name}\n") :]
+    """Runs a step of the release workflow as GitHub does, with bash -e."""
+    release = (WORKFLOWS / "release.yml").read_text()
+    named = re.search(rf"^      (?:- |  )name: {re.escape(name)}\n", release, re.M)
+    assert named is not None
+    step = release[named.end() :]
     written = re.search(
         r"^        run: (?:\|\n((?:          .*\n)+)|(.+)\n)", step, re.M
     )
@@ -226,33 +259,108 @@ def test_the_release_run_again_goes_on_where_it_stopped(checkout: Path) -> None:
     assert git(checkout, "ls-remote", "origin", "refs/tags/*") == listed
 
 
+def commands(tmp_path: Path, **scripts: str) -> str:
+    """A PATH whose first directory holds a shell script for each command given."""
+    directory = tmp_path / "bin"
+    directory.mkdir()
+    for name, script in scripts.items():
+        (directory / name).write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        (directory / name).chmod(0o755)
+    return f"{directory}{os.pathsep}{os.environ['PATH']}"
+
+
+@pytest.mark.parametrize(
+    ("version", "latest"), [("0.9.0", "false"), ("0.10.0", "true"), ("0.11.0", "true")]
+)
 def test_the_github_release_has_the_notes_and_needs_the_tag(
-    checkout: Path, tmp_path: Path
+    checkout: Path, tmp_path: Path, version: str, latest: str
 ) -> None:
     """The notes come through as they were written, whatever a shell would make of
-    them, and gh makes the release only where its tag is there."""
-    commands = tmp_path / "bin"
-    commands.mkdir()
-    gh = commands / "gh"
-    gh.write_text(
-        '#!/bin/sh\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/given"\n', encoding="utf-8"
-    )
-    gh.chmod(0o755)
-    notes = "invarith/action v0.6.0\n\n| `a` | $HOME `id` \\n %s |"
+    them, and gh makes the release only where its tag is there. It's Latest only where
+    no newer version is tagged, whether or not the checkout has this one's tag yet:
+    CI's runs on two releases can finish out of order. A tag that isn't a release's,
+    such as a prerelease's, doesn't count."""
+    for tag in ("v0.9.0", "v0.10.0", "v0.12.0-rc1", "x/v9.9.9", "other"):
+        git(checkout, "tag", tag)
+    text = "invarith/action\n\n| `a` | $HOME `id` \\n %s |"
     made = run_step(
         "Makes its GitHub release",
         checkout,
-        PATH=f"{commands}{os.pathsep}{os.environ['PATH']}",
+        PATH=commands(tmp_path, gh='printf "%s\\n" "$@" > "$RUNNER_TEMP/given"'),
         RUNNER_TEMP=str(tmp_path),
-        VERSION="0.6.0",
-        LATEST="false",
-        NOTES=notes,
+        VERSION=version,
+        NOTES=text,
     )
     assert made.returncode == 0, made.stderr
     given = (tmp_path / "given").read_text().splitlines()
-    assert given[:4] == ["release", "create", "v0.6.0", "--verify-tag"]
-    assert "--latest=false" in given
-    assert (tmp_path / "notes.md").read_text() == notes + "\n"
+    assert given[:4] == ["release", "create", f"v{version}", "--verify-tag"]
+    assert [value for value in given if "latest" in value] == [f"--latest={latest}"]
+    assert (tmp_path / "notes.md").read_text() == text + "\n"
+
+
+# The workflow's `uv run --no-project --python 3.15`, with this Python instead.
+UV = f'shift 4; exec "{sys.executable}" "$@"'
+
+
+@pytest.mark.parametrize(
+    ("released", "output"),
+    [("v0.5.0", "version=0.6.0\n"), ("v0.5.0\nv0.6.0", "")],
+    ids=["not released", "released"],
+)
+def test_a_version_is_released_by_its_github_release(
+    tmp_path: Path, released: str, output: str
+) -> None:
+    """The first job finds a version to release only where GitHub lists no release of
+    it. A draft isn't one."""
+    (tmp_path / "release").mkdir()
+    (tmp_path / "release" / "invarith.json").write_text('{"version": "0.6.0"}')
+    (tmp_path / "output").touch()
+    found = run_step(
+        "Finds the version release/ names, if it isn't released yet",
+        ROOT,
+        PATH=commands(tmp_path, uv=UV, gh=f"echo '{released}'"),
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_REPOSITORY="invarith/action",
+        GITHUB_OUTPUT=str(tmp_path / "output"),
+        RELEASE=str(tmp_path / "release"),
+    )
+    assert found.returncode == 0, found.stderr
+    assert (tmp_path / "output").read_text() == output
+    workflow = (WORKFLOWS / "release.yml").read_text()
+    assert "--jq '.[] | select(.draft | not) | .tag_name'" in workflow
+
+
+def test_the_release_stops_where_its_releases_can_t_be_listed(tmp_path: Path) -> None:
+    """A listing that fails isn't taken for one with no release."""
+    failed = run_step(
+        "Finds the version release/ names, if it isn't released yet",
+        ROOT,
+        PATH=commands(tmp_path, uv=UV, gh="exit 1"),
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_REPOSITORY="invarith/action",
+        GITHUB_OUTPUT=str(tmp_path / "output"),
+        RELEASE=str(ROOT / "release"),
+    )
+    assert failed.returncode == 1
+    assert not (tmp_path / "output").exists()
+
+
+def test_the_notes_reach_the_release_job_whole(tmp_path: Path) -> None:
+    """They're an output of many lines, between two lines of a delimiter the notes
+    can't hold, as GitHub reads one."""
+    written = run_step(
+        "Writes the release's notes",
+        ROOT,
+        PATH=commands(tmp_path, uv=UV),
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_OUTPUT=str(tmp_path / "output"),
+        RELEASE=str(ROOT / "release"),
+    )
+    assert written.returncode == 0, written.stderr
+    first, rest = (tmp_path / "output").read_text().split("\n", 1)
+    end = first.removeprefix("notes<<")
+    assert re.fullmatch(r"end-[0-9a-f]{32}", end)
+    assert rest == f"{notes(ROOT / 'release')}{end}\n"
 
 
 def test_the_release_stops_without_its_key(checkout: Path) -> None:

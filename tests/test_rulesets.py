@@ -40,6 +40,18 @@ def test_only_a_deploy_key_creates_a_release_tag() -> None:
     assert creation["rules"] == [{"type": "creation"}]
 
 
+def test_no_branch_is_named_as_a_release() -> None:
+    """A workflow's `uses:` takes a branch's name as it takes a tag's, so a branch
+    named as a version that isn't released yet would run in its place."""
+    branches = ruleset("action-release-branches.json")
+    assert branches["target"] == "branch"
+    assert branches["enforcement"] == "active"
+    assert branches["bypass_actors"] == []
+    assert branches["conditions"]["ref_name"]["include"] == ["refs/heads/v[0-9]*"]
+    assert branches["conditions"]["ref_name"]["exclude"] == []
+    assert branches["rules"] == [{"type": "creation"}]
+
+
 def test_main_takes_only_what_passed_ci() -> None:
     main = ruleset("action-main.json")
     assert main["target"] == "branch"

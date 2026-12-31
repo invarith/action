@@ -4,8 +4,8 @@ name: Release
 # version with no GitHub release yet (README.md, Releases; invarith/backend's decision
 # D56). The tag is the invarith release's version, so invarith/action@vX.Y.Z runs
 # invarith X.Y.Z. It tags the commit that last changed release/invarith.json, the
-# release's, and only where CI passed on that commit, so a later push's changes, which
-# the release doesn't name, are never in it. A push to main without release/, or whose
+# release's, and only where it's on main's history and CI passed on it, so a later
+# push's changes, which the release doesn't name, are never in it. A push to main without release/, or whose
 # version is released already, tags nothing.
 #
 # The tag is pushed with a deploy key, the only thing the ruleset "Release tag
@@ -48,7 +48,8 @@ jobs:
   find:
     name: Finds the release
     # By hand from main; otherwise a push's CI run that passed, not a pull request's
-    # from a branch named main.
+    # from a branch named main. A push of a tag named main passes too, so
+    # release_notes.py checks that the commit is on main's history.
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.conclusion == 'success' &&
@@ -62,7 +63,6 @@ jobs:
       commit: ${{ steps.commit.outputs.commit }}
       version: ${{ steps.version.outputs.version }}
       passed: ${{ steps.ci.outputs.passed }}
-      latest: ${{ steps.notes.outputs.latest }}
       notes: ${{ steps.notes.outputs.notes }}
     steps:
       # main's newest commit, whose release_notes.py is this workflow's, with all its
@@ -141,11 +141,8 @@ jobs:
         name: Writes the release's notes
         if: steps.ci.outputs.passed == 'true'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
           RELEASE: ${{ steps.commit.outputs.release }}
         run: |
-          latest="$(uv run --no-project --python 3.15 release_notes.py latest "$VERSION")"
-          echo "latest=$latest" >> "$GITHUB_OUTPUT"
           uv run --no-project --python 3.15 release_notes.py notes --release "$RELEASE" > "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md"
           end="end-$(openssl rand -hex 16)"
@@ -185,7 +182,7 @@ jobs:
             echo "::error title=Release::The environment release has no secret RELEASE_TAG_KEY, the deploy key that creates release tags. README.md, The release tags' key, says how to set it. Then re-run this job."
             exit 1
           fi
-      # With all its history, so git has the commit and the tags there are. The key
+      # With all its history, so git has the commit and every tag. The key
       # stays in git's configuration for the push, and checkout removes it as the job
       # ends.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -195,12 +192,17 @@ jobs:
           ssh-key: ${{ secrets.RELEASE_TAG_KEY }}
       - name: Tags the release
         run: git push origin "$COMMIT:refs/tags/v$VERSION"
+      # It's marked Latest only where its version is the newest tagged, since CI's runs
+      # on two releases can finish out of order. That's worked out here, not in the job
+      # above, whose outputs a re-run of this job alone keeps from an earlier attempt.
       - name: Makes its GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          LATEST: ${{ needs.find.outputs.latest }}
           NOTES: ${{ needs.find.outputs.notes }}
         run: |
           printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
+          newest="$({ git tag --list; echo "v$VERSION"; } \
+            | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)"
+          if [ "$newest" = "v$VERSION" ]; then latest=true; else latest=false; fi
           gh release create "v$VERSION" --verify-tag --title "v$VERSION" \
-            --notes-file "$RUNNER_TEMP/notes.md" --latest="$LATEST"
+            --notes-file "$RUNNER_TEMP/notes.md" --latest="$latest"
